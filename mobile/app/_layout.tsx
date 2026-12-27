@@ -47,6 +47,7 @@ import { AppMoveScreen } from '../src/app-move/AppMoveScreen'
 import { SideSafeArea } from '../src/layout/side-safe-area'
 import { useBelowTopBarGestureResponseDistance } from '../src/navigation/below-top-bar-gesture-response-distance'
 import { BotLinkRouter } from '../src/bots/links/BotLinkRouter'
+import { MobileButlerVoicePill } from '../src/butler-voice/MobileButlerVoicePill'
 import { SideRailProvider } from '../src/layout/side-rail'
 import { useFollowDeviceUiLocale } from '../src/i18n/use-follow-device-ui-locale'
 import { startMobileUiLanguage, UI_LANGUAGE_STORAGE_KEY } from '../src/i18n/ui-language-preference'
@@ -312,7 +313,11 @@ export default function RootLayout() {
                     <Stack.Screen name="pair-confirm" options={{ headerShown: false }} />
                     <Stack.Screen
                       name="mobile-onboarding"
-                      options={{ headerShown: false, presentation: 'modal', gestureEnabled: false }}
+                      options={{
+                        headerShown: false,
+                        presentation: 'modal',
+                        gestureEnabled: false
+                      }}
                     />
                     <Stack.Screen name="settings" options={{ headerShown: false }} />
                     <Stack.Screen name="host-settings" options={{ headerShown: false }} />
@@ -334,7 +339,10 @@ export default function RootLayout() {
                     {/* A session with nothing under it in the host stack (a bot opened from Home) pops this screen instead. */}
                     <Stack.Screen
                       name="h"
-                      options={{ headerShown: false, gestureResponseDistance: belowTopBar }}
+                      options={{
+                        headerShown: false,
+                        gestureResponseDistance: belowTopBar
+                      }}
                     />
                     <Stack.Screen
                       name="new-workspace"
@@ -350,6 +358,7 @@ export default function RootLayout() {
                 </SideSafeArea>
                 {/* Last, so its waiting drawer sits above whatever screen the link landed on. */}
                 <BotLinkRouter />
+                <MobileButlerVoicePill />
               </SideRailProvider>
             </ThemeProvider>
             {isRetiredGithubAndroidApp ? <AppMoveScreen /> : null}

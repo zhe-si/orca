@@ -26,6 +26,7 @@ import { NativeChatComposerGoalChip } from './NativeChatComposerGoalChip'
 import { NativeChatComposerPrimaryButton } from './NativeChatComposerPrimaryButton'
 import { NativeChatAttachButton } from './NativeChatAttachButton'
 import { NativeChatDictationButton } from './NativeChatDictationButton'
+import { ButlerVoiceCallButton } from '@/butler-voice/ButlerVoiceCallButton'
 import { NativeChatContextUsageRing } from '../../usage/NativeChatContextUsageRing'
 import type { NativeChatContextUsageSummary } from '../../../../../../shared/native-chat/native-chat-context-usage-summary'
 import type { NativeChatOptionPickerRequest } from '../../session/options/controls/native-chat-option-picker-request'
@@ -318,6 +319,11 @@ export const NativeChatComposerActions = memo(function NativeChatComposerActions
         ]
       : []),
     { id: 'dictation', priority: 2, content: dictation },
+    {
+      id: 'butler-voice',
+      priority: 2,
+      content: <ButlerVoiceCallButton disabled={dictationDisabled} agent={agent} />
+    },
     ...(draftNotSaved
       ? [{ id: 'draft', priority: 1, content: <NativeChatComposerDraftNotSavedIcon shown /> }]
       : []),

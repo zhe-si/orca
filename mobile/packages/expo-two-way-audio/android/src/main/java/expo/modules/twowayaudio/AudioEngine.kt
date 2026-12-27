@@ -8,6 +8,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
@@ -21,6 +22,8 @@ import kotlin.math.pow
 
 // The microphone rate; on-device speech requires it too.
 internal const val MIC_SAMPLE_RATE = 16000
+// Butler Voice full-duplex output rate (doubao-dialogue-1.2.6.1).
+internal const val PLAYBACK_SAMPLE_RATE = 24000
 
 class AudioEngine (context: Context) {
     private val SAMPLE_RATE = MIC_SAMPLE_RATE
@@ -28,6 +31,7 @@ class AudioEngine (context: Context) {
     private val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
 
     private lateinit var audioRecord: AudioRecord
+    private var audioTrack: AudioTrack? = null
     private lateinit var audioManager: AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
     private var audioFocusChangeListener: AudioManager.OnAudioFocusChangeListener? = null
@@ -35,6 +39,16 @@ class AudioEngine (context: Context) {
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private val executorServiceMicrophone = Executors.newFixedThreadPool(1)
+    private val executorServicePlayback = Executors.newSingleThreadExecutor()
+    private val playbackLock = Any()
+    @Volatile
+    private var playbackGeneration = 0L
+    @Volatile
+    var playedSamples = 0L
+        private set
+    @Volatile
+    var allowBackgroundCall = false
+        private set
     private var speakerDevice: AudioDeviceInfo? = null
     private var bridgeWindowStartedAtMs = System.currentTimeMillis()
     private var micEvents = 0
@@ -305,9 +319,100 @@ class AudioEngine (context: Context) {
         }
     }
 
-    // Recording in the background is not supported, so leaving the app interrupts it.
+    // Recording in the background is only kept alive during an active voice call.
     fun endRecordingForPause() {
+        if (allowBackgroundCall) {
+            return
+        }
         endRecordingForInterruption("began")
+    }
+
+    fun setAllowBackgroundCall(allow: Boolean) {
+        allowBackgroundCall = allow
+    }
+
+    @SuppressLint("NewApi")
+    private fun ensureAudioTrackLocked(): AudioTrack {
+        val existing = audioTrack
+        if (existing != null && existing.state == AudioTrack.STATE_INITIALIZED) {
+            if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                existing.play()
+            }
+            return existing
+        }
+        val minBufferBytes = AudioTrack.getMinBufferSize(
+            PLAYBACK_SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        val bufferSizeBytes = maxOf(minBufferBytes, PLAYBACK_SAMPLE_RATE * 2 / 10)
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(PLAYBACK_SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(bufferSizeBytes)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            track.release()
+            throw RuntimeException("AudioTrack 24kHz playback failed to initialize")
+        }
+        track.play()
+        audioTrack = track
+        return track
+    }
+
+    fun playPcmChunk(pcm: ByteArray) {
+        if (pcm.isEmpty()) return
+        val copy = pcm.copyOf()
+        val generation = playbackGeneration
+        executorServicePlayback.execute {
+            if (generation != playbackGeneration) {
+                return@execute
+            }
+            synchronized(playbackLock) {
+                if (generation != playbackGeneration) {
+                    return@synchronized
+                }
+                try {
+                    val track = ensureAudioTrackLocked()
+                    val written = track.write(copy, 0, copy.size, AudioTrack.WRITE_BLOCKING)
+                    if (written > 0) {
+                        playedSamples += (written / 2).toLong()
+                    }
+                } catch (e: Exception) {
+                    Log.e("AudioEngine", "Error writing 24kHz PCM playback chunk", e)
+                }
+            }
+        }
+    }
+
+    fun flushPlayback() {
+        playbackGeneration += 1L
+        synchronized(playbackLock) {
+            playedSamples = 0L
+            audioTrack?.let { track ->
+                try {
+                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        track.pause()
+                    }
+                    track.flush()
+                    track.play()
+                } catch (e: Exception) {
+                    Log.w("AudioEngine", "Error flushing AudioTrack playback", e)
+                }
+            }
+        }
     }
 
     fun regainAudioFocus() {
@@ -316,7 +421,23 @@ class AudioEngine (context: Context) {
 
     @SuppressLint("NewApi")
     fun tearDown() {
+        allowBackgroundCall = false
         stopRecording()
+        playbackGeneration += 1L
+        synchronized(playbackLock) {
+            playedSamples = 0L
+            audioTrack?.let { track ->
+                try {
+                    track.pause()
+                    track.flush()
+                    track.stop()
+                } catch (_: Exception) {
+                    // ignore during teardown
+                }
+                track.release()
+            }
+            audioTrack = null
+        }
         echoCanceler?.release()
         echoCanceler = null
         noiseSuppressor?.release()
@@ -331,6 +452,7 @@ class AudioEngine (context: Context) {
         }
         abandonAudioFocus()
         executorServiceMicrophone.shutdownNow()
+        executorServicePlayback.shutdownNow()
     }
 
 

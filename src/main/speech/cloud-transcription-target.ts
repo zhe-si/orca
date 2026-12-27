@@ -10,6 +10,10 @@ import {
   hasOpenAiCompatibleSpeechProvider,
   readOpenAiCompatibleSpeechProvider
 } from './openai-compatible-speech-provider-store'
+import {
+  canReadButlerVoiceCredentials,
+  hasButlerVoiceCredentials
+} from '../butler-voice/gateway-config-store'
 import { assertTeamAllowsCloudVoice } from './voice-team-policy'
 import { openAiCompatibleTranscriptionUrl } from '../../shared/speech/openai-compatible-endpoint'
 
@@ -31,6 +35,9 @@ export type CloudTranscriptionTarget = {
 }
 
 export async function hasCloudSpeechCredentials(provider: SpeechModelProvider): Promise<boolean> {
+  if (provider === 'butler-doubao') {
+    return await hasButlerVoiceCredentials()
+  }
   return provider === 'openai-compatible'
     ? await hasOpenAiCompatibleSpeechProvider()
     : await hasOpenAiSpeechApiKey()
@@ -40,6 +47,9 @@ export async function hasCloudSpeechCredentials(provider: SpeechModelProvider): 
 export async function canReadCloudSpeechCredentials(
   provider: SpeechModelProvider
 ): Promise<boolean> {
+  if (provider === 'butler-doubao') {
+    return await canReadButlerVoiceCredentials()
+  }
   return provider === 'openai-compatible'
     ? await canReadOpenAiCompatibleSpeechProvider()
     : await canReadOpenAiSpeechApiKey()

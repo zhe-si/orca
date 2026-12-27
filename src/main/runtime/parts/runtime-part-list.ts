@@ -15,6 +15,7 @@ import type { TerminalInputPart } from '../terminal/input/terminal-input-part'
 import type { RuntimeBotsPart } from '../agent-session/runtime-bots-part'
 import type { PhoneAlertsPart } from '../push/notifications/phone-alerts-part'
 import type { AgentMailPart } from '../orchestration/mailbox/agent-mail-part'
+import type { VoiceSecretaryPart } from '../../butler-voice/voice-secretary-part'
 import type { RuntimeBrowserPart } from '../browser/runtime-browser-part'
 import type { WorkspaceLayoutsPart } from '../workspace-layout/workspace-layouts-part'
 import type { SessionTabListsPart } from '../session-tabs/publication/session-tab-lists-part'
@@ -90,6 +91,8 @@ export type RuntimeParts = {
   readonly phoneAlerts: PhoneAlertsPart
   /** Delivers orchestration mail into terminals and chats. */
   readonly mail: AgentMailPart
+  /** Butler full-duplex voice secretary runtime part. */
+  readonly butlerVoice: VoiceSecretaryPart
 
   // tabs
   /** Browser pages, their rows, and the hosts that run them. */

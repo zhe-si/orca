@@ -1,4 +1,7 @@
-import type { SpeechModelManifest } from '../../shared/speech/speech-types'
+import {
+  BUTLER_DOUBAO_ASR_MODEL_ID,
+  type SpeechModelManifest
+} from '../../shared/speech/speech-types'
 import {
   DICTATION_LANGUAGES,
   NEMOTRON_DICTATION_LANGUAGES,
@@ -193,6 +196,17 @@ export const SPEECH_MODEL_CATALOG: SpeechModelManifest[] = [
     languages: NEMOTRON_DICTATION_LANGUAGES,
     ...getSpeechModelErrorRates('nemotron-3.5-asr-streaming-0.6b'),
     licence: 'OpenMDW-1.1',
+    sampleRate: 16000,
+    streaming: true
+  },
+  {
+    id: BUTLER_DOUBAO_ASR_MODEL_ID,
+    label: 'Doubao ASR Realtime 2.0',
+    type: 'butler-doubao',
+    provider: 'butler-doubao',
+    language: 'multilingual',
+    dictationLanguages: DICTATION_LANGUAGES,
+    languages: DICTATION_LANGUAGES,
     sampleRate: 16000,
     streaming: true
   },

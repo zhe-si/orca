@@ -8,6 +8,13 @@ class AudioEngine {
     private var mediaServicesResetObserver: Any?
 
     public private(set) var voiceIOFormat: AVAudioFormat
+    public private(set) var playbackFormat: AVAudioFormat
+    private let playerNode = AVAudioPlayerNode()
+    private var playerNodeAttached = false
+    private let playbackLock = NSLock()
+    private var playbackGeneration: UInt64 = 0
+    public private(set) var allowBackgroundCall = false
+    public private(set) var playedSamples: Int64 = 0
     public var isRecording: Bool { activeRecording != nil }
     private var interruptionIntent = RecordingInterruptionIntent()
     private var tornDown = false
@@ -43,10 +50,12 @@ class AudioEngine {
         guard Self.stopping.wait(timeout: .now()) == .success else {
             throw AudioEngineError.closingInput
         }
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1) else {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
+              let outFormat = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1) else {
             throw AudioEngineError.audioFormatError
         }
         voiceIOFormat = format
+        playbackFormat = outFormat
         print("Voice IO format: \(String(describing: voiceIOFormat))")
 
         defer { finishInputUpdate(initializing: true) }
@@ -95,9 +104,17 @@ class AudioEngine {
     private func setupAudioSession(activate: Bool = true) {
         let session = AVAudioSession.sharedInstance()
 
-        // Recording-only: avoids call-style speaker routing and VoiceProcessingIO start/stop sounds in silent mode.
         do {
-            try session.setCategory(.record, mode: .default, options: [.allowBluetoothHFP])
+            if allowBackgroundCall {
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: .voiceChat,
+                    options: [.allowBluetoothHFP, .defaultToSpeaker]
+                )
+            } else {
+                // Recording-only: avoids call-style speaker routing and VoiceProcessingIO start/stop sounds in silent mode.
+                try session.setCategory(.record, mode: .default, options: [.allowBluetoothHFP])
+            }
         } catch {
             print("Could not set the audio category: \(error.localizedDescription)")
         }
@@ -222,6 +239,74 @@ class AudioEngine {
         }
     }
 
+    func setAllowBackgroundCall(_ allow: Bool) {
+        guard allowBackgroundCall != allow else { return }
+        allowBackgroundCall = allow
+        setupAudioSession(activate: true)
+        if allow {
+            ensurePlayerNodeReady()
+        }
+    }
+
+    private func ensurePlayerNodeReady() {
+        playbackLock.withLock {
+            if !playerNodeAttached {
+                avAudioEngine.attach(playerNode)
+                avAudioEngine.connect(playerNode, to: avAudioEngine.mainMixerNode, format: playbackFormat)
+                playerNodeAttached = true
+            }
+        }
+        if !avAudioEngine.isRunning && !isTornDown {
+            start()
+        }
+        if !playerNode.isPlaying {
+            playerNode.play()
+        }
+    }
+
+    func playPcmChunk(_ data: Data) {
+        let frameCount = data.count / MemoryLayout<Int16>.size
+        guard frameCount > 0, !isTornDown else { return }
+        if !allowBackgroundCall {
+            setAllowBackgroundCall(true)
+        } else {
+            ensurePlayerNodeReady()
+        }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(frameCount)),
+              let channelData = buffer.floatChannelData?[0] else {
+            return
+        }
+        buffer.frameLength = AVAudioFrameCount(frameCount)
+        data.withUnsafeBytes { rawBuffer in
+            guard let samples = rawBuffer.bindMemory(to: Int16.self).baseAddress else { return }
+            for i in 0..<frameCount {
+                channelData[i] = Float(samples[i]) / 32768.0
+            }
+        }
+        let currentGeneration = playbackLock.withLock { playbackGeneration }
+        playerNode.scheduleBuffer(buffer) { [weak self] in
+            guard let self else { return }
+            self.playbackLock.withLock {
+                if self.playbackGeneration == currentGeneration {
+                    self.playedSamples += Int64(frameCount)
+                }
+            }
+        }
+    }
+
+    func flushPlayback() {
+        playbackLock.withLock {
+            playbackGeneration &+= 1
+            playedSamples = 0
+        }
+        if playerNodeAttached {
+            playerNode.stop()
+            if avAudioEngine.isRunning && !isTornDown {
+                playerNode.play()
+            }
+        }
+    }
+
     func bypassVoiceProcessing(_ bypass: Bool) {
         let input = avAudioEngine.inputNode
         guard input.isVoiceProcessingEnabled else { return }
@@ -289,6 +374,11 @@ class AudioEngine {
     private func stopInput() {
         defer { Self.stopping.leave() }
         // Stop I/O first; deactivating a session with running I/O returns a busy error.
+        if playerNodeAttached {
+            playerNode.stop()
+            avAudioEngine.detach(playerNode)
+            playerNodeAttached = false
+        }
         avAudioEngine.inputNode.removeTap(onBus: 0)
         avAudioEngine.stop()
         stopRecording()

@@ -9,6 +9,7 @@ import { useNativeChatRetainedSession } from './session/terminal/read/use-native
 import { selectNativeChatViewState } from './session/status/native-chat-view-state'
 import { NativeChatSubagentTranscripts } from './subagents/NativeChatSubagentTranscripts'
 import { NativeChatSubagentSheetLayer } from './subagents/NativeChatSubagentSheetLayer'
+import { ButlerVoiceCallBar } from '@/butler-voice/ButlerVoiceCallBar'
 import { NativeChatDock, NativeChatDockTranscript } from './pane/dock/NativeChatDock'
 import {
   useNativeChatInteractiveSendReveal,
@@ -303,6 +304,7 @@ export function NativeChatResolvedView({
     // Relative: a subagent sheet slides up over this pane.
     <NativeChatSurface surface={surface} working={isWorking} className="relative">
       <NativeChatSubagentSheetLayer paneKey={paneKey} sessionKey={`${agent}:${sessionId ?? ''}`}>
+        <ButlerVoiceCallBar sessionId={sessionId} />
         <NativeChatDockTranscript>
           <NativeChatSurfaceFindBar surface={surface} isVisible={isVisible} />
           {viewState.kind === 'loading' ? (
@@ -385,9 +387,16 @@ export function NativeChatResolvedView({
               onSubmitted={revealLatest}
               answerCommandLocally={answerLocally}
               onSwitchToTerminal={onSwitchToTerminal}
-              launchSeed={{ ...launchDraftSignal, ownsTabWideLaunchDraft, readTerminalDraft }}
+              launchSeed={{
+                ...launchDraftSignal,
+                ownsTabWideLaunchDraft,
+                readTerminalDraft
+              }}
               // Recall uses sent prompts plus commands. Streaming assistant text changes on every update.
-              recallSource={{ messages: messagesWithPending, commands: commandMarkers }}
+              recallSource={{
+                messages: messagesWithPending,
+                commands: commandMarkers
+              }}
             />
           </div>
         </NativeChatDock>

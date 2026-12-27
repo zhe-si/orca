@@ -9,6 +9,26 @@ export function bypassVoiceProcessing(bypass: boolean) {
   return ExpoTwoWayAudioModule.bypassVoiceProcessing(bypass)
 }
 
+export function playPcmChunk(pcm: Uint8Array): void {
+  ExpoTwoWayAudioModule.playPcmChunk(pcm)
+}
+
+export function flushPlayback(): void {
+  ExpoTwoWayAudioModule.flushPlayback()
+}
+
+export function setAllowBackgroundCall(allow: boolean): void {
+  ExpoTwoWayAudioModule.setAllowBackgroundCall(allow)
+}
+
+export function isAllowBackgroundCall(): boolean {
+  return ExpoTwoWayAudioModule.isAllowBackgroundCall()
+}
+
+export function getPlayedSamples(): number {
+  return ExpoTwoWayAudioModule.getPlayedSamples()
+}
+
 export function toggleRecording(val: boolean): boolean {
   return ExpoTwoWayAudioModule.toggleRecording(val)
 }

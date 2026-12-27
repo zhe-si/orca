@@ -430,6 +430,14 @@ import {
 } from './browser/browser-screencast-params'
 import { BrowserOpenUrlParams, BrowserTabCreateParams } from './browser/browser-tab-create-params'
 import {
+  ButlerVoiceBuildBriefParams,
+  ButlerVoiceEventsSubscribeParams,
+  ButlerVoiceExecuteToolParams,
+  ButlerVoiceFinishCallParams,
+  ButlerVoiceRegisterCallParams,
+  ButlerVoiceSaveConfigParams
+} from './butler-voice/butler-voice-params'
+import {
   ClaimLegacyJournalRetirementParams,
   ClientEventsSubscribeParams,
   ClientEventsUnsubscribeParams
@@ -1854,6 +1862,15 @@ export const RPC_PARAMS_BY_METHOD = {
   'browser.viewport': Viewport,
   'browser.wait': Wait,
   'browser.zoom': PageZoom,
+  'butlerVoice.buildSessionBrief': ButlerVoiceBuildBriefParams,
+  'butlerVoice.clearConfig': null,
+  'butlerVoice.eventsSubscribe': ButlerVoiceEventsSubscribeParams,
+  'butlerVoice.executeTool': ButlerVoiceExecuteToolParams,
+  'butlerVoice.finishCall': ButlerVoiceFinishCallParams,
+  'butlerVoice.getClientSessionAuth': null,
+  'butlerVoice.getConfig': null,
+  'butlerVoice.registerCall': ButlerVoiceRegisterCallParams,
+  'butlerVoice.saveConfig': ButlerVoiceSaveConfigParams,
   'clientWrite.answer': ClientWriteAnswer,
   'clipboard.abortImageUpload': AbortImageUpload,
   'clipboard.appendImageUploadChunk': AppendImageUploadChunk,

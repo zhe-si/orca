@@ -1,6 +1,8 @@
 import { RuntimeBotsPart } from '../agent-session/runtime-bots-part'
 import { PhoneAlertsPart } from '../push/notifications/phone-alerts-part'
 import { AgentMailPart } from '../orchestration/mailbox/agent-mail-part'
+import { VoiceSecretaryPart } from '../../butler-voice/voice-secretary-part'
+import { createButlerVoiceRuntimeHost } from '../rpc/methods/butler-voice/butler-voice-runtime-host'
 import type { LateParts } from './late'
 import type { GroundParts } from './ground-parts'
 import type { TerminalParts } from './terminal-parts'
@@ -66,5 +68,8 @@ export function createConversationParts(
     workers: later.workers,
     ingestion: later.ingestion
   })
-  return { bots, phoneAlerts, mail }
+  const butlerVoice = new VoiceSecretaryPart(
+    createButlerVoiceRuntimeHost(host.service, () => host.store)
+  )
+  return { bots, phoneAlerts, mail, butlerVoice }
 }

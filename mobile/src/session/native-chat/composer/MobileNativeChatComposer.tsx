@@ -37,6 +37,7 @@ import {
 import { mobileNativeChatComposerModes } from './commands/mobile-native-chat-composer-modes'
 import type { MobileNativeChatSendIntent } from './delivery/mobile-native-chat-send'
 import { MobileNativeChatComposerMic } from './dictation/MobileNativeChatComposerMic'
+import { MobileButlerVoiceCallButton } from '../../../butler-voice/MobileButlerVoiceCallButton'
 import {
   MobileNativeChatDictationLeading,
   useMobileNativeChatDictationFailed
@@ -245,13 +246,18 @@ export function MobileNativeChatComposer({
     fieldRef
   })
   const mic = onMicPress ? (
-    <MobileNativeChatComposerMic
-      {...{ onMicPress, micActive, micStarting, micProcessing, dictationMode }}
-      {...{ onMicPressIn, onMicPressOut, cancelRef }}
-      targetScope={draftScopeKey}
-      disabled={disabled || offline}
-      filled
-    />
+    <>
+      <MobileNativeChatComposerMic
+        {...{ onMicPress, micActive, micStarting, micProcessing, dictationMode }}
+        {...{ onMicPressIn, onMicPressOut, cancelRef }}
+        targetScope={draftScopeKey}
+        disabled={disabled || offline}
+        filled
+      />
+      {editSession ? null : (
+        <MobileButlerVoiceCallButton disabled={disabled || offline} agent={agent} />
+      )}
+    </>
   ) : null
   const dictationFailed = useMobileNativeChatDictationFailed()
   const composerIdle =
@@ -391,8 +397,22 @@ export function MobileNativeChatComposer({
                 />
               ) : (
                 <MobileNativeChatComposerSendSlot
-                  {...{ value, draftScopeKey, attachmentCount, followUp, canSend, sending, stop }}
-                  {...{ mic, micLive, sendDisabled, steerChord, steerHead: headChord }}
+                  {...{
+                    value,
+                    draftScopeKey,
+                    attachmentCount,
+                    followUp,
+                    canSend,
+                    sending,
+                    stop
+                  }}
+                  {...{
+                    mic,
+                    micLive,
+                    sendDisabled,
+                    steerChord,
+                    steerHead: headChord
+                  }}
                   attaching={isAttaching || filesUploading || micLive}
                   onSend={(intent, keepFocus) => void handleSend(intent, keepFocus)}
                   onWidth={collapse.onSlotWidth}

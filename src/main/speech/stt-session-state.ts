@@ -1,8 +1,13 @@
 import { voiceModelUnloadDelayMs } from '../../shared/speech/models/voice-model-unload'
 import type { ModelManager } from './model-manager'
-import type { OpenAiTranscriptionSession } from './openai-transcription-client'
 import type { SttEventSink } from './stt-service'
 import type { SpawnSttWorkerProcess, SttWorkerProcess } from './stt-worker-process'
+
+export type CloudSttSession = {
+  feedAudio(samples: Float32Array, sampleRate: number): boolean
+  finish(): Promise<string>
+  cancel(): void
+}
 
 // Each session holds its own stream on the shared recognizer; this bounds decode load and memory.
 export const MAX_STT_SESSIONS = 4
@@ -37,7 +42,7 @@ export type SttSession = {
   /** Spellings this dictation's stream tells the engine to expect. */
   vocabulary: string[]
   engine: SttEngine | null
-  cloud: OpenAiTranscriptionSession | null
+  cloud: CloudSttSession | null
   phase: 'starting' | 'active' | 'stopping'
   stopPromise: Promise<void> | null
 }

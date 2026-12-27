@@ -6,6 +6,12 @@ export function speechModelDescription(
   manifest: SpeechModelManifest,
   t: Translate
 ): string | undefined {
+  if (manifest.provider === 'butler-doubao') {
+    return t(
+      'components.settings.voice.models.sendsToButlerDoubao',
+      'Streams audio to your Butler Voice gateway (Doubao ASR 2.0) for real-time Chinese/English transcription.'
+    )
+  }
   if (manifest.provider === 'openai') {
     return t('components.settings.voice.models.sendsToOpenAi', 'Sends your audio to OpenAI.')
   }

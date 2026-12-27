@@ -68,6 +68,26 @@ class ExpoTwoWayAudioModule : Module() {
              audioEngine?.bypassVoiceProcessing(bypass)
          }
 
+         Function("playPcmChunk") { pcm: ByteArray ->
+             audioEngine?.playPcmChunk(pcm)
+         }
+
+         Function("flushPlayback") {
+             audioEngine?.flushPlayback()
+         }
+
+         Function("setAllowBackgroundCall") { allow: Boolean ->
+             audioEngine?.setAllowBackgroundCall(allow)
+         }
+
+         Function("isAllowBackgroundCall") {
+             audioEngine?.allowBackgroundCall ?: false
+         }
+
+         Function("getPlayedSamples") {
+             audioEngine?.playedSamples?.toDouble() ?: 0.0
+         }
+
         Function("getMicrophoneModeIOS") {
             throw UnsupportedOperationException("getMicrophoneModeIOS is only supported on iOS")
         }

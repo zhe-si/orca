@@ -10691,5 +10691,28 @@
       "spam": "Comment by {{author}} marked as spam",
       "hidden": "Hidden comment by {{author}}"
     }
+  },
+  "butlerVoice": {
+    "mobile": {
+      "endCall": "End voice secretary call",
+      "startCall": "Start voice secretary call",
+      "errorGeneric": "Voice secretary connection failed",
+      "dismissError": "Dismiss voice error",
+      "connecting": "Connecting…",
+      "speaking": "Speaking",
+      "toolPending": "Checking…",
+      "ending": "Wrapping up…",
+      "muted": "Muted",
+      "listening": "Listening",
+      "researchReady": "Research ready",
+      "unmute": "Unmute",
+      "mute": "Mute",
+      "interrupt": "Interrupt",
+      "collapse": "Collapse cards",
+      "expand": "Expand cards",
+      "hangUp": "Hang up",
+      "youPrefix": "You: ",
+      "secretaryPrefix": "Secretary: "
+    }
   }
 }

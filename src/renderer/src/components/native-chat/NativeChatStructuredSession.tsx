@@ -56,6 +56,7 @@ import { BotChatSwitchScopeContext, useBotChatHarnessSwitch } from '../bots/chat
 import { NativeChatStructuredComposerTrayStack } from '@/components/native-chat/pane/actions/NativeChatStructuredComposerTabStrips'
 import { nativeChatPaneHeader } from '@/components/native-chat/pane/actions/NativeChatPaneHeader'
 import { NativeChatWorkerAutoCloseBanner } from '@/components/native-chat/worker-lifetime/NativeChatWorkerAutoCloseBanner'
+import { ButlerVoiceCallBar } from '@/butler-voice/ButlerVoiceCallBar'
 import { structuredAgentSessionReadFailureNotice } from '@/components/native-chat/messages/notices/structured-agent-session-read-failure-notice'
 import { useStructuredAgentSessionDeliveryNotices } from '@/components/native-chat/session/structured/delivery/use-structured-agent-session-delivery-notices'
 import { dispatchWasWithdrawn } from '../../../../shared/agent-session/requests/structured-agent-session-dispatch-rejection'
@@ -135,7 +136,9 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
       ? structuredAgentSessionReadFailureNotice(controller.readRefusal)
       : null
   // Final read refusal replaces the pane because no existing action can succeed.
-  const viewState = selectNativeChatViewState(session, { readRetries: readFailure?.final !== true })
+  const viewState = selectNativeChatViewState(session, {
+    readRetries: readFailure?.final !== true
+  })
   const handOff = useNativeChatHandOff({
     pane: activeProps,
     directory: fileLinkContext,
@@ -268,6 +271,7 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
               handOff
             )}
             <NativeChatWorkerAutoCloseBanner pane={activeProps} />
+            <ButlerVoiceCallBar sessionId={props.sessionId} />
             <NativeChatDockTranscript>
               <NativeChatWorkerChipHost chip={subagents.chip}>
                 <NativeChatContextClearFade
@@ -283,7 +287,11 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
                       kind={viewState.kind}
                       readFailure={readFailure}
                       cue={historyPhase !== 'unread'}
-                      pane={{ slot: install.slot, agent: install.agent, home }}
+                      pane={{
+                        slot: install.slot,
+                        agent: install.agent,
+                        home
+                      }}
                     />
                   ) : (
                     <NativeChatRowActionsProvider
@@ -324,7 +332,12 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
                                   structuredAttachments
                                   runtimeContext={imageRuntimeContext}
                                   deliveryNotices={deliveryNotices}
-                                  {...{ turnBot, botHome: bot.kickoff, timedRows, transport }}
+                                  {...{
+                                    turnBot,
+                                    botHome: bot.kickoff,
+                                    timedRows,
+                                    transport
+                                  }}
                                   workflowAgents={subagents.workflowAgents}
                                   workerChip={<NativeChatWorkerChipSlot />}
                                 />
@@ -381,7 +394,11 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
                   hideSwitchBadge: hidePreWorkSwitchUi,
                   retrySwitches: staged ? staged.agent !== activeAgent : undefined,
                   focusComposer,
-                  editAttachTo: { terminalTabId: props.tabId, agent: activeAgent, transport }
+                  editAttachTo: {
+                    terminalTabId: props.tabId,
+                    agent: activeAgent,
+                    transport
+                  }
                 }}
               />
               <NativeChatStructuredDockFooter

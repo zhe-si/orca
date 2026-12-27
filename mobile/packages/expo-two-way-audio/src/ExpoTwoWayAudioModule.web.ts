@@ -7,6 +7,11 @@ type EventSubscription = {
 type ExpoTwoWayAudioWebModule = {
   initialize: () => Promise<boolean>
   bypassVoiceProcessing: (bypass: boolean) => void
+  playPcmChunk: (pcm: Uint8Array) => void
+  flushPlayback: () => void
+  setAllowBackgroundCall: (allow: boolean) => void
+  isAllowBackgroundCall: () => boolean
+  getPlayedSamples: () => number
   toggleRecording: (val: boolean) => boolean
   isRecording: () => boolean
   tearDown: () => void
@@ -31,6 +36,11 @@ const ExpoTwoWayAudioModule: ExpoTwoWayAudioWebModule = {
   // QA browser has no shell microphone; page dictation uses platform/dictation-capture.web.ts native.audio.start|read|stop instead.
   initialize: async () => false,
   bypassVoiceProcessing: noop,
+  playPcmChunk: noop,
+  flushPlayback: noop,
+  setAllowBackgroundCall: noop,
+  isAllowBackgroundCall: () => false,
+  getPlayedSamples: () => 0,
   toggleRecording: () => false,
   isRecording: () => false,
   tearDown: noop,

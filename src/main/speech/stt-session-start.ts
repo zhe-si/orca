@@ -4,6 +4,8 @@ import type { SpeechModelManifest } from '../../shared/speech/speech-types'
 import { getCatalogModel } from './model-catalog'
 import { OpenAiTranscriptionSession } from './openai-transcription-client'
 import { resolveCloudTranscriptionTarget } from './cloud-transcription-target'
+import { DoubaoAsrTranscriptionSession } from '../butler-voice/doubao-asr-session'
+import { resolveButlerVoiceClientAuth } from '../butler-voice/gateway-config-store'
 import { assertTeamAllowsCloudVoice } from './voice-team-policy'
 import type { SttEventSink } from './stt-service'
 import {
@@ -103,11 +105,21 @@ export async function startSttDictation(
       await requireModelReady(state, modelId)
       // A cloud dictation needs no recognizer; free one nobody else uses.
       await teardownIdleSttEngine(state)
-      session.cloud = new OpenAiTranscriptionSession(
-        () => resolveCloudTranscriptionTarget(modelId),
-        engineDictationLanguage(manifest, language),
-        vocabulary
-      )
+      if (manifest.provider === 'butler-doubao') {
+        const streaming = new DoubaoAsrTranscriptionSession({
+          readAuth: resolveButlerVoiceClientAuth,
+          sink: (event) => session.sink(event),
+          vocabulary
+        })
+        session.cloud = streaming
+        await streaming.start()
+      } else {
+        session.cloud = new OpenAiTranscriptionSession(
+          () => resolveCloudTranscriptionTarget(modelId),
+          engineDictationLanguage(manifest, language),
+          vocabulary
+        )
+      }
     }
     throwIfCanceled(state, session)
     session.phase = 'active'

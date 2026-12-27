@@ -11,6 +11,7 @@ type NeverLate =
   | 'orchestration'
   | 'catalog'
   | 'phoneAlerts'
+  | 'butlerVoice'
   | 'tabClose'
   | 'overview'
   | 'hostMoves'

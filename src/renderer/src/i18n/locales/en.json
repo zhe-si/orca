@@ -26327,7 +26327,8 @@
             "senseVoice": "Fast. For Chinese, Japanese and Korean.",
             "nemotron": "{{languages}} languages, including Arabic, Hindi and Japanese."
           },
-          "teamLocalOnly": "Cloud speech models and AI cleanup are turned off by your team."
+          "teamLocalOnly": "Cloud speech models and AI cleanup are turned off by your team.",
+          "sendsToButlerDoubao": "Streams audio to your Butler Voice gateway (Doubao ASR 2.0) for real-time Chinese/English transcription."
         },
         "vocabulary": {
           "title": "Vocabulary",
@@ -36734,5 +36735,60 @@
   "resetUndo": {
     "message": "{{setting}} reset to default",
     "undo": "Undo"
+  },
+  "butlerVoice": {
+    "toast": {
+      "archivedOnly": "Voice call archived locally (no follow-up needed).",
+      "summaryQueued": "Voice summary queued automatically for the main session.",
+      "summarySent": "Voice summary sent automatically to launch follow-up work.",
+      "summaryArchivedFallback": "Voice summary archived locally; could not deliver to main session."
+    },
+    "error": {
+      "generic": "Voice secretary connection failed"
+    },
+    "bar": {
+      "dismissError": "Dismiss voice error",
+      "researchReady": "Research ready",
+      "unmute": "Unmute microphone",
+      "mute": "Mute microphone",
+      "interrupt": "Interrupt secretary",
+      "collapseDrawer": "Hide transcript and cards",
+      "expandDrawer": "Show transcript and cards",
+      "hangUp": "Hang up"
+    },
+    "phase": {
+      "connecting": "Connecting…",
+      "speaking": "Secretary speaking",
+      "toolPending": "Checking tools…",
+      "ending": "Wrapping up…",
+      "muted": "Muted",
+      "listening": "Listening"
+    },
+    "drawer": {
+      "you": "You",
+      "secretary": "Secretary",
+      "empty": "Live subtitles and companion cards will appear here."
+    },
+    "button": {
+      "endCall": "End voice secretary call",
+      "startCall": "Talk to voice secretary"
+    },
+    "settings": {
+      "saved": "Butler Voice gateway settings saved securely.",
+      "saveFailed": "Could not save Butler Voice gateway settings.",
+      "cleared": "Butler Voice API key cleared.",
+      "clearFailed": "Could not clear Butler Voice API key.",
+      "title": "Butler Voice Secretary & Streaming ASR",
+      "description": "Connect to your self-hosted voice gateway for full-duplex secretary calls and default Doubao streaming dictation.",
+      "gatewayUrlLabel": "Voice gateway URL",
+      "gatewayUrlPlaceholder": "https://voice.zhesi.cc:8000",
+      "apiKeyLabel": "Business API key",
+      "apiKeySavedPlaceholder": "Configured ({{masked}})",
+      "apiKeyPlaceholder": "Enter business API key",
+      "voiceIdLabel": "Secretary voice ID",
+      "voiceIdPlaceholder": "zh_female_vv_jupiter_bigtts",
+      "saveButton": "Save & set Doubao ASR default",
+      "clearButton": "Clear key"
+    }
   }
 }

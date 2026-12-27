@@ -1,4 +1,6 @@
 import type { DictationTerm } from './dictation/dictation-dictionary'
+export const BUTLER_DOUBAO_ASR_MODEL_ID = 'butler-doubao-asr'
+
 export type SpeechModelType =
   | 'transducer'
   | 'paraformer'
@@ -6,7 +8,8 @@ export type SpeechModelType =
   | 'senseVoice'
   | 'nemo-ctc'
   | 'openai'
-export type SpeechModelProvider = 'local' | 'openai' | 'openai-compatible'
+  | 'butler-doubao'
+export type SpeechModelProvider = 'local' | 'openai' | 'openai-compatible' | 'butler-doubao'
 
 export type SpeechModelDownloadFile = {
   name: string

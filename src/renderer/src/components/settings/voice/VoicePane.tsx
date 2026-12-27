@@ -16,6 +16,7 @@ import {
 } from './voice-dictation-toggle'
 import { VoiceWordsSettings } from './VoiceWordsSettings'
 import { VoiceCleanupSettings } from './VoiceCleanupSettings'
+import { ButlerVoiceSettingsSection } from '@/butler-voice/ButlerVoiceSettingsSection'
 import type { SourceControlAiSettingsPatch } from '../../../../../shared/source-control/ai/settings/source-control-ai-settings-types'
 import { VoiceInputSettings } from './VoiceInputSettings'
 import { isSpeechModelDownloading } from './voice-speech-model-rows'
@@ -168,7 +169,12 @@ export function VoicePane({
   }
 
   const openCloudSetup = (modelId: string): void => {
-    if (catalog.find((m) => m.id === modelId)?.provider === 'openai-compatible') {
+    const provider = catalog.find((m) => m.id === modelId)?.provider
+    if (provider === 'butler-doubao') {
+      document.getElementById('butler-voice-secretary')?.scrollIntoView({ behavior: 'smooth' })
+      return
+    }
+    if (provider === 'openai-compatible') {
       openCompatibleDialog(modelId)
     } else {
       openOpenAiDialog(modelId)
@@ -300,6 +306,8 @@ export function VoicePane({
         onToggleVoiceDictation={() => void toggleVoiceDictation()}
         onUpdateVoiceSettings={updateVoiceSettings}
       />
+
+      <ButlerVoiceSettingsSection onConfigChanged={refreshModelStates} />
 
       {loadedCatalog ? (
         <VoiceSpeechModelSection

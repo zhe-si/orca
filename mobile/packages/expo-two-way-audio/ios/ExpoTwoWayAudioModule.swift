@@ -122,6 +122,26 @@ public class ExpoTwoWayAudioModule: Module {
             self.audioEngine?.bypassVoiceProcessing(bypass)
         }
 
+        Function("playPcmChunk") { (pcm: Data) in
+            self.audioEngine?.playPcmChunk(pcm)
+        }
+
+        Function("flushPlayback") {
+            self.audioEngine?.flushPlayback()
+        }
+
+        Function("setAllowBackgroundCall") { (allow: Bool) in
+            self.audioEngine?.setAllowBackgroundCall(allow)
+        }
+
+        Function("isAllowBackgroundCall") { () -> Bool in
+            self.audioEngine?.allowBackgroundCall ?? false
+        }
+
+        Function("getPlayedSamples") { () -> Double in
+            Double(self.audioEngine?.playedSamples ?? 0)
+        }
+
         AsyncFunction("getMicrophonePermissionsAsync") { (promise: Promise) in
             EXPermissionsMethodsDelegate.getPermissionWithPermissionsManager(
                 self.appContext?.permissions,
