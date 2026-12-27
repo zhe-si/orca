@@ -20,6 +20,10 @@ export type ButlerVoiceClientHandlers = {
   onTranscriptStarted?: (utteranceId: string) => void
   onTranscriptDelta?: (utteranceId: string, text: string, revision: number) => void
   onTranscriptCompleted?: (utteranceId: string, text: string) => void
+  onTranscriptFailed?: (
+    utteranceId: string | undefined,
+    error: { code: string; message: string }
+  ) => void
   onSegment?: (segmentId: string, utteranceId: string, text: string, index: number) => void
   onResponseCreated?: (responseId: string) => void
   onResponseTextDelta?: (responseId: string, delta: string) => void
@@ -256,10 +260,16 @@ export function dispatchVoiceServerEvent(
   event: VoiceServerEvent,
   handlers: ButlerVoiceClientHandlers,
   controls: {
+    getState: () => VoiceSessionState
     transitionState: (next: VoiceSessionState) => void
     closeSocketAndFinish: (reason: string | null) => void
   }
 ): void {
+  const exitToolPendingToSpeaking = (): void => {
+    if (controls.getState() === 'tool_pending') {
+      controls.transitionState('speaking')
+    }
+  }
   switch (event.type) {
     case 'input_audio_transcription.started':
       handlers.onTranscriptStarted?.(event.utterance_id)
@@ -270,6 +280,9 @@ export function dispatchVoiceServerEvent(
     case 'input_audio_transcription.completed':
       handlers.onTranscriptCompleted?.(event.utterance_id, event.text)
       break
+    case 'input_audio_transcription.failed':
+      handlers.onTranscriptFailed?.(event.utterance_id, event.error)
+      break
     case 'transcription.segment':
       handlers.onSegment?.(event.segment_id, event.utterance_id, event.text, event.index)
       break
@@ -278,12 +291,15 @@ export function dispatchVoiceServerEvent(
       handlers.onResponseCreated?.(event.response_id)
       break
     case 'response.output_text.delta':
+      exitToolPendingToSpeaking()
       handlers.onResponseTextDelta?.(event.response_id, event.delta)
       break
     case 'response.output_text.done':
+      exitToolPendingToSpeaking()
       handlers.onResponseTextDone?.(event.response_id, event.text)
       break
     case 'response.output_audio.started':
+      exitToolPendingToSpeaking()
       handlers.onResponseAudioStarted?.(event.response_id)
       break
     case 'response.output_audio.done':
@@ -327,7 +343,6 @@ export function dispatchVoiceServerEvent(
     case 'session.updated':
     case 'session.resumed':
     case 'input_audio_buffer.committed':
-    case 'input_audio_transcription.failed':
     case 'context.injected':
       break
   }

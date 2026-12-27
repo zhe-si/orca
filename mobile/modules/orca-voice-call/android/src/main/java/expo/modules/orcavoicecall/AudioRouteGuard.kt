@@ -180,6 +180,15 @@ class AudioRouteGuard(
       }
     } else {
       @Suppress("DEPRECATION")
+      if (isBluetoothHeadsetType(headset.type)) {
+        try {
+          audioManager.startBluetoothSco()
+          audioManager.isBluetoothScoOn = true
+        } catch (e: Exception) {
+          Log.w(TAG, "startBluetoothSco failed: ${e.message}")
+        }
+      }
+      @Suppress("DEPRECATION")
       audioManager.isSpeakerphoneOn = false
     }
   }
@@ -188,6 +197,13 @@ class AudioRouteGuard(
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       try {
         audioManager.clearCommunicationDevice()
+      } catch (_: Exception) {
+      }
+    } else {
+      @Suppress("DEPRECATION")
+      try {
+        audioManager.stopBluetoothSco()
+        audioManager.isBluetoothScoOn = false
       } catch (_: Exception) {
       }
     }

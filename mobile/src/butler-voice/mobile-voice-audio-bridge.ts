@@ -47,7 +47,7 @@ export function createMobileVoiceAudioBridge(): MobileVoiceAudioBridge {
       })
       const started = toggleRecording(true)
       if (!started) {
-        micSub.remove()
+        micSub?.remove()
         micSub = null
         setAllowBackgroundCall(false)
         throw new Error('Could not start mobile microphone capture')

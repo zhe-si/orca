@@ -58,6 +58,8 @@ export type ButlerVoiceSettingsAccess = {
  */
 export type ButlerVoiceRuntimeHost = {
   getSettingsAccess: () => ButlerVoiceSettingsAccess | null
+  /** Live desktop away/locked check from RuntimeDesktopSurface (undefined when headless/unknown). */
+  isDesktopAway?: () => boolean | undefined
   listBots: () => ButlerVoiceBotInfo[]
   botOfWorkspace: (worktreeId: string) => string | null
   listWorktrees: () => Promise<ButlerVoiceWorktreeSummary[]>

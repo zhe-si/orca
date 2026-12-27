@@ -1,6 +1,7 @@
 import type { VoiceSessionState } from './voice-protocol'
 
 export const DEFAULT_SPEECH_GATE_IDLE_MS = 1_500
+export const DEFAULT_SPEECH_HOLD_TIMEOUT_MS = 5_000
 
 export type PendingSpeechAnnouncement = {
   id: string
@@ -10,6 +11,7 @@ export type PendingSpeechAnnouncement = {
 
 export type IdleSpeechGateOptions = {
   minUserIdleMs?: number
+  userSpeechHoldTimeoutMs?: number
   now?: () => number
   schedule?: (fn: () => void, delayMs: number) => ReturnType<typeof setTimeout>
   cancelTimer?: (timer: ReturnType<typeof setTimeout>) => void
@@ -24,6 +26,7 @@ export type IdleSpeechGateOptions = {
  */
 export class IdleSpeechGate {
   private readonly minUserIdleMs: number
+  private readonly userSpeechHoldTimeoutMs: number
   private readonly now: () => number
   private readonly schedule: (fn: () => void, delayMs: number) => ReturnType<typeof setTimeout>
   private readonly cancelTimer: (timer: ReturnType<typeof setTimeout>) => void
@@ -37,9 +40,11 @@ export class IdleSpeechGate {
   private disposed = false
   private queue: PendingSpeechAnnouncement[] = []
   private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private userSpeechHoldTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(options: IdleSpeechGateOptions) {
     this.minUserIdleMs = options.minUserIdleMs ?? DEFAULT_SPEECH_GATE_IDLE_MS
+    this.userSpeechHoldTimeoutMs = options.userSpeechHoldTimeoutMs ?? DEFAULT_SPEECH_HOLD_TIMEOUT_MS
     this.now = options.now ?? (() => Date.now())
     this.schedule = options.schedule ?? ((fn, delayMs) => setTimeout(fn, delayMs))
     this.cancelTimer = options.cancelTimer ?? ((timer) => clearTimeout(timer))
@@ -75,16 +80,27 @@ export class IdleSpeechGate {
     this.userSpeaking = true
     this.lastUserSpeechActivityMs = this.now()
     this.clearRetryTimer()
+    this.armUserSpeechHoldWatchdog()
   }
 
   noteUserSpeechDelta(): void {
     this.userSpeaking = true
     this.lastUserSpeechActivityMs = this.now()
     this.clearRetryTimer()
+    this.armUserSpeechHoldWatchdog()
   }
 
   noteUserSpeechCompleted(): void {
     this.userSpeaking = false
+    this.clearUserSpeechHoldTimer()
+    this.lastUserSpeechActivityMs = this.now()
+    this.tryFlush()
+  }
+
+  /** Releases userSpeaking latch when gateway emits input_audio_transcription.failed. */
+  noteUserSpeechFailed(): void {
+    this.userSpeaking = false
+    this.clearUserSpeechHoldTimer()
     this.lastUserSpeechActivityMs = this.now()
     this.tryFlush()
   }
@@ -152,9 +168,31 @@ export class IdleSpeechGate {
   dispose(): void {
     this.disposed = true
     this.clearRetryTimer()
+    this.clearUserSpeechHoldTimer()
     if (this.queue.length > 0) {
       this.queue = []
       this.onPendingChange?.(0)
+    }
+  }
+
+  private armUserSpeechHoldWatchdog(): void {
+    this.clearUserSpeechHoldTimer()
+    if (this.disposed || this.userSpeechHoldTimeoutMs <= 0) {
+      return
+    }
+    this.userSpeechHoldTimer = this.schedule(() => {
+      this.userSpeechHoldTimer = null
+      if (!this.disposed && this.userSpeaking) {
+        this.userSpeaking = false
+        this.tryFlush()
+      }
+    }, this.userSpeechHoldTimeoutMs)
+  }
+
+  private clearUserSpeechHoldTimer(): void {
+    if (this.userSpeechHoldTimer !== null) {
+      this.cancelTimer(this.userSpeechHoldTimer)
+      this.userSpeechHoldTimer = null
     }
   }
 

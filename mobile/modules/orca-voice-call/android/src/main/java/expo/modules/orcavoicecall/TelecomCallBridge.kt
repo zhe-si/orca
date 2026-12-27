@@ -33,6 +33,42 @@ class TelecomCallBridge(
     private const val TAG = "OrcaTelecomBridge"
     private const val RING_CHANNEL_ID = "orca_voice_incoming_ring_channel"
     private const val RING_NOTIFICATION_ID = 41002
+
+    @Volatile
+    private var sharedInstance: TelecomCallBridge? = null
+
+    /** Routes signaling-service incoming calls cleanly via Telecom + FullScreenIntent (no background startActivity). */
+    fun presentFromSignaling(
+      context: Context,
+      callId: String,
+      callerName: String,
+      headline: String,
+      ringTimeoutMs: Long
+    ): Boolean {
+      val existing = sharedInstance
+      if (existing != null) {
+        return existing.presentIncomingCall(callId, callerName, headline, ringTimeoutMs)
+      }
+      val appCtx = context.applicationContext
+      val guard = AudioRouteGuard(
+        context = appCtx,
+        onAntiSpeakerphoneTriggered = { reason, deviceName ->
+          VoiceCallEventHub.emit(
+            "onAudioRouteGuarded",
+            mapOf("reason" to reason, "deviceName" to deviceName, "paused" to true)
+          )
+        },
+        onRouteChanged = { hasHeadset, deviceName ->
+          VoiceCallEventHub.emit(
+            "onAudioRouteChanged",
+            mapOf("hasHeadset" to hasHeadset, "deviceName" to deviceName)
+          )
+        }
+      ).also { it.start() }
+      val created = TelecomCallBridge(appCtx, guard)
+      sharedInstance = created
+      return created.presentIncomingCall(callId, callerName, headline, ringTimeoutMs)
+    }
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -55,6 +91,7 @@ class TelecomCallBridge(
   private var ringTimeoutRunnable: Runnable? = null
 
   init {
+    sharedInstance = this
     VoiceCallEventHub.onActivityAnswer = { callId -> answerCall(callId) }
     VoiceCallEventHub.onActivityDecline = { callId -> declineCall(callId) }
   }
@@ -116,7 +153,10 @@ class TelecomCallBridge(
             }
           ) {
             activeCallScope = this
-            doneSignal.await()
+            // CallControlScope implements CoroutineScope; block itself is non-suspend in core-telecom 1.0.0.
+            launch {
+              doneSignal.await()
+            }
           }
         } catch (e: Exception) {
           Log.w(TAG, "core-telecom addCall fell back to FullScreenIntent: ${e.message}")

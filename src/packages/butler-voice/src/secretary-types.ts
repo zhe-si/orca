@@ -35,6 +35,13 @@ export type ButlerVoiceClientSessionAuth = {
   voice: string
 }
 
+export type ButlerVoiceSignalingCredentials = {
+  primaryUrl: string
+  fallbackUrl?: string
+  authHeader: string
+  port: number
+}
+
 export type ButlerVoiceSessionBrief = {
   systemPrompt: string
   openingContext: VoiceMessageItem[]
@@ -75,6 +82,8 @@ export type ButlerVoiceSwitchboardConfig = {
   ringTimeoutMs: number
   /** Do-not-disturb start hour in local 24h clock (default 23). */
   dndStartHour: number
+  /** Do-not-disturb start minute (default 0 -> 23:00). */
+  dndStartMinute: number
   /** Do-not-disturb end hour in local 24h clock (default 8). */
   dndEndHour: number
   /** Do-not-disturb end minute (default 30 -> 08:30). */
@@ -91,6 +100,7 @@ export const DEFAULT_SWITCHBOARD_CONFIG: ButlerVoiceSwitchboardConfig = {
   aggregationWindowMs: 18_000,
   ringTimeoutMs: 25_000,
   dndStartHour: 23,
+  dndStartMinute: 0,
   dndEndHour: 8,
   dndEndMinute: 30,
   silenceTimeoutMs: 90_000,

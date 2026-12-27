@@ -4,9 +4,15 @@ import type {
   ButlerVoiceTranscriptTurn
 } from './secretary-types'
 
+const PURE_READONLY_QUERY_PATTERNS = [
+  /^(?:帮我|请|麻烦(?:你)?)?(?:看一下|看下|查一下|查下|查看|看看|问一下|问下|说说|汇报下).*(?:状态|进度|情况|列表|待办|事项|结果|日志|报错|有没有|怎么样|如何)[？?。!！\s]*$/,
+  /^(?:现在|目前|当前)?(?:什么情况|进展如何|进度怎么样|有(?:什么|哪些)(?:待办|消息|通知|事项))[？?。!！\s]*$/,
+  /^(?:check|show|list|what(?:'s| is))\s+(?:the\s+)?(?:status|progress|state|items|workers)\b[^.?!]*[?.\s]*$/i
+]
+
 const ACTIONABLE_USER_PATTERNS = [
   /决定|拍板|定下来|就按|采用|选用|方案\s*[A-Za-z0-9一二三]/,
-  /帮我|麻烦你|去改|修改|更新|实现|写一下|重构|修复|部署|提交|发给|通知|提醒|创建|建个|加到|安排|排查|调研|查一下.*然后|跟进|下一步|接下来|继续做/,
+  /(?:去改|修改|更新|实现|写一下|重构|修复|部署|提交|发给|通知|提醒|创建|建个|加到|安排|排查|调研|跟进|下一步|接下来|继续做|帮我(?:改|写|修|删|加|建|提|跑|发|推|回|合|部署|处理|执行))/,
   /\b(implement|fix|update|create|deploy|refactor|follow\s*up|decide|proceed|ship|run)\b/i
 ]
 
@@ -16,9 +22,20 @@ const DECISION_PATTERNS = [
 ]
 
 const FOLLOW_UP_PATTERNS = [
-  /主\s*agent|主会话|帮我|去改|修改|更新|实现|写一下|修复|排查|跟进|接下来|下一步|整理|补上|加上|删掉/,
-  /\b(please|follow\s*up|update|implement|fix|add|remove|check)\b/i
+  /主\s*agent|主会话|(?:去改|修改|更新|实现|写一下|修复|排查|跟进|接下来|下一步|整理|补上|加上|删掉|帮我(?:改|写|修|删|加|建|提|跑|发|推|回|合|部署|处理|执行))/,
+  /\b(follow\s*up|update|implement|fix|add|remove|deploy|refactor)\b/i
 ]
+
+function isPureReadOnlyQuery(text: string): boolean {
+  const clean = text.trim()
+  if (!clean) {
+    return true
+  }
+  if (DECISION_PATTERNS.some((pattern) => pattern.test(clean))) {
+    return false
+  }
+  return PURE_READONLY_QUERY_PATTERNS.some((pattern) => pattern.test(clean))
+}
 
 export type CallSummaryBuildInput = {
   callId: string
@@ -94,6 +111,26 @@ export function buildCallSummary(input: CallSummaryBuildInput): BuiltCallSummary
 
   const userTurns = heardTurns.filter((turn) => turn.role === 'user')
   const mutatedTools = input.toolRecords.filter((record) => record.mutated)
+  const dispatchedMainAgentSnippets = mutatedTools
+    .filter((record) => record.toolName === 'send_to_main_agent')
+    .map((record) => `${record.argsSummary} ${record.resultSummary}`.toLowerCase())
+
+  const alreadySentToMainAgent = (utterance: string): boolean => {
+    if (dispatchedMainAgentSnippets.length === 0) {
+      return false
+    }
+    const clean = utterance.replace(/[\s，。！？,.!?]/g, '').toLowerCase()
+    if (clean.length < 4) {
+      return false
+    }
+    return dispatchedMainAgentSnippets.some((snippet) => {
+      const compact = snippet.replace(/[\s，。！？,.!?]/g, '')
+      return (
+        compact.includes(clean.slice(0, Math.min(12, clean.length))) ||
+        clean.includes(compact.slice(0, Math.min(12, compact.length)))
+      )
+    })
+  }
 
   const decisions = dedupeLimited(
     userTurns
@@ -106,13 +143,20 @@ export function buildCallSummary(input: CallSummaryBuildInput): BuiltCallSummary
 
   const followUps = dedupeLimited(
     userTurns
-      .filter((turn) => FOLLOW_UP_PATTERNS.some((pattern) => pattern.test(turn.heard)))
+      .filter(
+        (turn) =>
+          !isPureReadOnlyQuery(turn.heard) &&
+          !alreadySentToMainAgent(turn.heard) &&
+          FOLLOW_UP_PATTERNS.some((pattern) => pattern.test(turn.heard))
+      )
       .map((turn) => turn.heard),
     6
   )
 
-  const hasActionableUserIntent = userTurns.some((turn) =>
-    ACTIONABLE_USER_PATTERNS.some((pattern) => pattern.test(turn.heard))
+  const hasActionableUserIntent = userTurns.some(
+    (turn) =>
+      !isPureReadOnlyQuery(turn.heard) &&
+      ACTIONABLE_USER_PATTERNS.some((pattern) => pattern.test(turn.heard))
   )
   const classification: ButlerVoiceCallClassification =
     mutatedTools.length > 0 ||

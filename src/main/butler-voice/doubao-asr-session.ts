@@ -36,6 +36,8 @@ const MAX_ASR_AUDIO_SAMPLES = MAX_ASR_AUDIO_SECONDS * VOICE_INPUT_SAMPLE_RATE
 const FINALIZE_WAIT_MS = 2_400
 const TAIL_SILENCE_MS = 1_500
 const TAIL_SILENCE_CHUNKS = Math.ceil(TAIL_SILENCE_MS / 20)
+const TAIL_SILENCE_BATCH_SIZE = 5
+const TAIL_SILENCE_BATCH_DELAY_MS = 35
 
 export type DoubaoAsrSessionOptions = {
   readAuth: () => Promise<ButlerVoiceClientSessionAuth>
@@ -43,6 +45,7 @@ export type DoubaoAsrSessionOptions = {
   vocabulary?: readonly string[]
   silenceDurationMs?: number
   wsFactory?: VoiceWsFactory
+  tailSilenceBatchDelayMs?: number
 }
 
 function float32ToPcm16Le(samples: Float32Array): Uint8Array {
@@ -66,6 +69,7 @@ export class DoubaoAsrTranscriptionSession {
   private readonly vocabulary: readonly string[]
   private readonly silenceDurationMs: number
   private readonly wsFactory?: VoiceWsFactory
+  private readonly tailSilenceBatchDelayMs: number
 
   private client: ButlerVoiceWsClient | null = null
   private connectPromise: Promise<void> | null = null
@@ -86,6 +90,7 @@ export class DoubaoAsrTranscriptionSession {
     this.vocabulary = options.vocabulary ?? []
     this.silenceDurationMs = options.silenceDurationMs ?? 1_200
     this.wsFactory = options.wsFactory
+    this.tailSilenceBatchDelayMs = options.tailSilenceBatchDelayMs ?? TAIL_SILENCE_BATCH_DELAY_MS
   }
 
   /** Opens the WebSocket session eagerly during dictation start so audio streams with zero cold wait. */
@@ -102,9 +107,9 @@ export class DoubaoAsrTranscriptionSession {
     if (this.canceled) {
       return
     }
-    const hotwords = this.vocabulary
+    const keywords = this.vocabulary
       .map((term) => term.trim())
-      .filter((term) => term.length > 0 && term.length <= 40)
+      .filter((term) => term.length > 0 && term.length <= 128)
       .slice(0, 100)
 
     const client = new ButlerVoiceWsClient({
@@ -158,7 +163,7 @@ export class DoubaoAsrTranscriptionSession {
       },
       options: {
         silenceDurationMs: this.silenceDurationMs,
-        ...(hotwords.length > 0 ? { hotwords } : {})
+        ...(keywords.length > 0 ? { keywords } : {})
       },
       wsFactory: this.wsFactory
     })
@@ -235,12 +240,27 @@ export class DoubaoAsrTranscriptionSession {
           this.client.sendAudio(this.pcmRemainder)
           this.pcmRemainder = new Uint8Array(0)
         }
-        // Pad brief silence so endpointing flushes the final utterance cleanly before close.
+        // Pace tail silence frames so we trigger ASR endpointing without bursting >200fps rate limits.
         const silence = new Uint8Array(VOICE_INPUT_FRAME_BYTES)
         for (let i = 0; i < TAIL_SILENCE_CHUNKS; i += 1) {
+          const currentState: string = this.client?.state ?? 'closed'
+          if (this.canceled || this.hasEmittedFinal || !this.client || currentState === 'closed') {
+            break
+          }
           this.client.sendAudio(silence)
+          if (
+            this.tailSilenceBatchDelayMs > 0 &&
+            (i + 1) % TAIL_SILENCE_BATCH_SIZE === 0 &&
+            i + 1 < TAIL_SILENCE_CHUNKS
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, this.tailSilenceBatchDelayMs))
+          }
         }
-        if (this.currentPartial.trim().length > 0) {
+        const shouldAwaitFinal =
+          !this.canceled &&
+          (this.currentPartial.trim().length > 0 ||
+            (this.audioSamples > 0 && !this.hasEmittedFinal))
+        if (shouldAwaitFinal) {
           await new Promise<void>((resolve) => {
             const timer = setTimeout(() => {
               this.finalizeWaiter = null

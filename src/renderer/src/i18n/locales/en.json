@@ -36794,9 +36794,9 @@
       "switchboardDesc": "Only rings your phone when away from desktop >= 2m for Needs-You or scheduled callbacks; quiet during DND.",
       "enabled": "Enabled",
       "disabled": "Disabled",
-      "dndStart": "DND start hour (0-23)",
-      "dndEnd": "DND end hour (0-23)",
-      "switchboardSaved": "Secretary switchboard schedule updated."
+      "switchboardSaved": "Secretary switchboard schedule updated.",
+      "dndStartTime": "DND start time",
+      "dndEndTime": "DND end time"
     },
     "handoff": {
       "sentToMobile": "Call transferred to phone. Tap to resume within 30 seconds.",

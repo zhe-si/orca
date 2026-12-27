@@ -10729,7 +10729,18 @@
       "antiSpeakerphonePaused": "Paused to prevent speakerphone leak",
       "allowSpeaker": "Speaker",
       "continueText": "Text",
-      "transferDesktop": "Transfer to desktop"
+      "transferDesktop": "Transfer to desktop",
+      "signalingActive": "Keep-alive switchboard channel active",
+      "signalingPending": "Connect to desktop host on Android to start keep-alive switchboard",
+      "settingsSectionTitle": "Voice Secretary & Switchboard",
+      "settingsSectionFooter": "Timed standby uses on-device energy gating and releases the mic automatically on expiry or headset removal.",
+      "standby30Row": "Hands-free standby (30 min)",
+      "standbyRunning": "Active",
+      "standby60Row": "Hands-free standby (60 min)",
+      "signalingRow": "Reconnect incoming call channel",
+      "oemGuideRow": "OnePlus / Huawei call permission guide",
+      "hideGuide": "Hide",
+      "openGuide": "Open"
     },
     "oem": {
       "batteryTitle": "1. Unrestricted battery",

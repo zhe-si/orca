@@ -68,6 +68,23 @@ async function persistSwitchboardConfig(
   }
 }
 
+function formatHhMm(hour: number, minute: number): string {
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
+}
+
+function parseHhMm(value: string): { hour: number; minute: number } | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim())
+  if (!match) {
+    return null
+  }
+  const hour = Number(match[1])
+  const minute = Number(match[2])
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return null
+  }
+  return { hour, minute }
+}
+
 function SwitchboardDndFields({
   switchboard,
   saving,
@@ -109,36 +126,46 @@ function SwitchboardDndFields({
       <div className="grid grid-cols-2 gap-2">
         <div className="grid gap-1">
           <Label htmlFor="butler-voice-dnd-start">
-            {t('butlerVoice.settings.dndStart', 'DND start hour (0-23)')}
+            {t('butlerVoice.settings.dndStartTime', 'DND start time')}
           </Label>
           <Input
             id="butler-voice-dnd-start"
-            type="number"
-            min={0}
-            max={23}
-            value={switchboard.dndStartHour}
+            type="time"
+            value={formatHhMm(switchboard.dndStartHour, switchboard.dndStartMinute ?? 0)}
             onChange={(event) => {
-              const hour = Math.max(0, Math.min(23, Number(event.target.value) || 0))
-              onChangeDraft({ dndStartHour: hour })
+              const parsed = parseHhMm(event.target.value)
+              if (parsed) {
+                onChangeDraft({ dndStartHour: parsed.hour, dndStartMinute: parsed.minute })
+              }
             }}
-            onBlur={() => onSavePatch({ dndStartHour: switchboard.dndStartHour })}
+            onBlur={() =>
+              onSavePatch({
+                dndStartHour: switchboard.dndStartHour,
+                dndStartMinute: switchboard.dndStartMinute ?? 0
+              })
+            }
           />
         </div>
         <div className="grid gap-1">
           <Label htmlFor="butler-voice-dnd-end">
-            {t('butlerVoice.settings.dndEnd', 'DND end hour (0-23)')}
+            {t('butlerVoice.settings.dndEndTime', 'DND end time')}
           </Label>
           <Input
             id="butler-voice-dnd-end"
-            type="number"
-            min={0}
-            max={23}
-            value={switchboard.dndEndHour}
+            type="time"
+            value={formatHhMm(switchboard.dndEndHour, switchboard.dndEndMinute)}
             onChange={(event) => {
-              const hour = Math.max(0, Math.min(23, Number(event.target.value) || 0))
-              onChangeDraft({ dndEndHour: hour })
+              const parsed = parseHhMm(event.target.value)
+              if (parsed) {
+                onChangeDraft({ dndEndHour: parsed.hour, dndEndMinute: parsed.minute })
+              }
             }}
-            onBlur={() => onSavePatch({ dndEndHour: switchboard.dndEndHour })}
+            onBlur={() =>
+              onSavePatch({
+                dndEndHour: switchboard.dndEndHour,
+                dndEndMinute: switchboard.dndEndMinute
+              })
+            }
           />
         </div>
       </div>

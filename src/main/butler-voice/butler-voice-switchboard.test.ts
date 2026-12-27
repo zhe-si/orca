@@ -1,12 +1,15 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import WebSocket from 'ws'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ButlerVoiceRuntimeEvent } from '../../packages/butler-voice/src'
 import { VoiceHandoffRegistry } from './handoff-registry'
 import type { ButlerVoiceBotItemSummary, ButlerVoiceRuntimeHost } from './runtime-host-contract'
+import { ButlerVoiceSignalingServer, validateSignalingUrl } from './signaling-server'
 import { ButlerVoiceSwitchboard, isInDndWindow } from './switchboard'
 import { executeButlerVoiceTool } from './tool-router'
+import { VoiceSecretaryPart } from './voice-secretary-part'
 
 const tempDirs: string[] = []
 
@@ -87,7 +90,8 @@ describe('Secretary Switchboard 3-tier routing, aggregation & snooze callback lo
     expect(atDesk).toBe('ignored')
     expect(events).toHaveLength(0)
 
-    // Just stepped away (0s elapsed < 2min): MUST NOT ring yet.
+    // Just stepped away locally via reportDesktopAway (0s elapsed < 2min): MUST NOT ring yet.
+    sb.reportDesktopAway(true, currentTime)
     const justLeft = await sb.handleNotification({
       type: 'notification',
       desktopAway: true,
@@ -117,6 +121,51 @@ describe('Secretary Switchboard 3-tier routing, aggregation & snooze callback lo
       expect(incoming[0].call.callerDisplayName).toBe('Orca 秘书总机')
       expect(incoming[0].call.greeting).toContain('发布策略待确认')
     }
+    sb.dispose()
+  })
+
+  it('queues the very first P0 alert when Orca notification already reports desktopAway=true or live host is away', async () => {
+    vi.useFakeTimers()
+    const dir = await mkdtemp(join(tmpdir(), 'orca-sb-first-'))
+    tempDirs.push(dir)
+    const events: ButlerVoiceRuntimeEvent[] = []
+    let liveAway = true
+    const nowMs = localTimestamp(14, 0)
+
+    const host: ButlerVoiceRuntimeHost = {
+      ...makeHost(),
+      isDesktopAway: () => liveAway
+    }
+    const sb = new ButlerVoiceSwitchboard({
+      host,
+      emitEvent: (ev) => events.push(ev),
+      getActiveCall: () => null,
+      stateFilePath: join(dir, 'sb.json'),
+      now: () => nowMs
+    })
+    await sb.saveConfig({ aggregationWindowMs: 0 })
+
+    // First-ever P0 alert while away: MUST NOT be swallowed!
+    const first = await sb.handleNotification({
+      type: 'notification',
+      desktopAway: true,
+      emittedAt: nowMs,
+      agentState: 'blocked',
+      title: '首条急报：数据库迁移待拍板'
+    })
+    expect(first).toBe('queued')
+    expect(events.filter((e) => e.type === 'incoming-call')).toHaveLength(1)
+    sb.answerIncomingCall(sb.getRingingCall()!.callId)
+
+    // Boss sits back at computer -> live host reports false -> scheduled callback must NOT ring.
+    liveAway = false
+    await sb.scheduleCallback({
+      title: '延后回拨',
+      reason: '30m后',
+      fireAt: nowMs + 5_000
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(events.filter((e) => e.type === 'incoming-call')).toHaveLength(1)
     sb.dispose()
   })
 
@@ -411,5 +460,87 @@ describe('Secretary Switchboard 3-tier routing, aggregation & snooze callback lo
     })
     clock += 29_000
     expect(registry.claim(expiring.handoffId)).toBeNull()
+  })
+
+  it('authenticates signaling WebSocket upgrades with high-entropy bearer token and enforces wss:// for public hosts', async () => {
+    expect(() => validateSignalingUrl('ws://public.example.com:9000/sig')).toThrow(/wss:\/\//)
+    expect(validateSignalingUrl('wss://public.example.com/sig')).toBe(
+      'wss://public.example.com/sig'
+    )
+    expect(validateSignalingUrl('ws://100.64.0.2:9000/sig')).toBe('ws://100.64.0.2:9000/sig')
+
+    const server = new ButlerVoiceSignalingServer()
+    try {
+      const creds = await server.getCredentials()
+      const localUrl = `ws://127.0.0.1:${creds.port}/v1/butler-voice/signaling`
+
+      // Unauthenticated upgrade MUST fail with 401.
+      const unauthStatus = await new Promise<number>((resolve) => {
+        const ws = new WebSocket(localUrl)
+        ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0))
+        ws.on('error', () => undefined)
+      })
+      expect(unauthStatus).toBe(401)
+
+      // Valid bearer token connects and receives broadcast incoming-call frame.
+      const received = await new Promise<string>((resolve, reject) => {
+        const ws = new WebSocket(localUrl, { headers: { Authorization: creds.authHeader } })
+        ws.on('error', reject)
+        ws.on('message', (data) => {
+          const text = String(data)
+          if (text.includes('signaling.ready')) {
+            server.broadcast({
+              type: 'incoming-call',
+              call: {
+                callId: 'ring_sig_1',
+                callerDisplayName: 'Orca 秘书总机',
+                headline: '部署审批',
+                greeting: '老板，部署需要拍板。',
+                agenda: [],
+                ringTimeoutMs: 25_000,
+                target: {},
+                createdAt: Date.now()
+              }
+            })
+            return
+          }
+          ws.close()
+          resolve(text)
+        })
+      })
+      expect(received).toContain('ring_sig_1')
+    } finally {
+      server.dispose()
+    }
+  })
+
+  it('binds executeTool to authoritative server-registered target and cleans up on VoiceSecretaryPart.dispose()', async () => {
+    const sentPanes: string[] = []
+    const host: ButlerVoiceRuntimeHost = {
+      ...makeHost(),
+      sendToTerminalPane: async (paneKey) => {
+        sentPanes.push(paneKey)
+        return true
+      }
+    }
+    const part = new VoiceSecretaryPart(host)
+    try {
+      part.registerCall({
+        callId: 'call_auth_1',
+        voiceSessionId: 'vs_1',
+        target: { paneKey: 'pane-authoritative' }
+      })
+      // Client attempts to supply a spoofed paneKey in executeTool -> server uses registered paneKey!
+      await part.executeTool({
+        callId: 'call_auth_1',
+        toolCallId: 'tc_1',
+        name: 'send_to_main_agent',
+        argumentsJson: JSON.stringify({ instruction: '继续推进构建' }),
+        target: { paneKey: 'pane-spoofed' }
+      })
+      expect(sentPanes).toEqual(['pane-authoritative'])
+    } finally {
+      part.dispose()
+    }
   })
 })

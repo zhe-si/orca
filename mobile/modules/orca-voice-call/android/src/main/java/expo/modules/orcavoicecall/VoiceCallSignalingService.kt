@@ -1,5 +1,7 @@
 package expo.modules.orcavoicecall
 
+import android.Manifest
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,12 +9,15 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -23,10 +28,11 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /**
- * Lightweight native keep-alive signaling Foreground Service for China Android devices
- * (OnePlus / Huawei) without relying on FCM or OEM enterprise push.
- * Maintains an ultra-low-frequency WebSocket heartbeat preferring WireGuard private URL first
- * and automatically failing over with exponential backoff to the public/relay URL.
+ * Lightweight native keep-alive signaling Foreground Service for OnePlus (Android 16) +
+ * Huawei (HarmonyOS 4) without relying on FCM or OEM enterprise push.
+ * - Uses ServiceCompat.startForeground with strict permission-checked service types (no crashing 2-arg fallback).
+ * - Routes incoming call frames through TelecomCallBridge (CATEGORY_CALL + FullScreenIntent), never background startActivity.
+ * - Stops cleanly on setInCall(false) when signaling standby is not active.
  */
 class VoiceCallSignalingService : Service() {
   companion object {
@@ -57,10 +63,14 @@ class VoiceCallSignalingService : Service() {
           putExtra(EXTRA_AUTH_HEADER, authHeader)
         }
       }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        context.startForegroundService(intent)
-      } else {
-        context.startService(intent)
+      try {
+        ContextCompat.startForegroundService(context, intent)
+      } catch (e: Exception) {
+        Log.w(TAG, "Unable to start signaling foreground service: ${e.message}")
+        VoiceCallEventHub.emit(
+          "onSignalingStateChanged",
+          mapOf("state" to "error", "message" to (e.message ?: "foreground_start_denied"))
+        )
       }
     }
 
@@ -70,8 +80,13 @@ class VoiceCallSignalingService : Service() {
         putExtra(EXTRA_IN_CALL, inCall)
       }
       try {
-        context.startService(intent)
-      } catch (_: Exception) {
+        if (inCall) {
+          ContextCompat.startForegroundService(context, intent)
+        } else {
+          context.startService(intent)
+        }
+      } catch (e: Exception) {
+        Log.w(TAG, "setInCall($inCall) skipped: ${e.message}")
       }
     }
 
@@ -95,6 +110,7 @@ class VoiceCallSignalingService : Service() {
   private var primaryUrl: String = ""
   private var fallbackUrl: String = ""
   private var authHeader: String = ""
+  private var signalingActive = false
   private var usingFallback = false
   private var reconnectAttempt = 0
   private var stopped = false
@@ -107,22 +123,36 @@ class VoiceCallSignalingService : Service() {
     when (intent?.action) {
       ACTION_STOP -> {
         stopped = true
+        signalingActive = false
         disconnectSocket()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
         return START_NOT_STICKY
       }
       ACTION_SET_IN_CALL -> {
         val inCall = intent.getBooleanExtra(EXTRA_IN_CALL, false)
-        promoteForeground(inCall)
-        return START_STICKY
+        if (!inCall && !signalingActive) {
+          ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+          stopSelf()
+          return START_NOT_STICKY
+        }
+        if (!promoteForeground(inCall)) {
+          stopSelf()
+          return START_NOT_STICKY
+        }
+        return if (signalingActive) START_STICKY else START_NOT_STICKY
       }
       else -> {
         stopped = false
+        signalingActive = true
         primaryUrl = intent?.getStringExtra(EXTRA_PRIMARY_URL) ?: primaryUrl
         fallbackUrl = intent?.getStringExtra(EXTRA_FALLBACK_URL) ?: fallbackUrl
         authHeader = intent?.getStringExtra(EXTRA_AUTH_HEADER) ?: authHeader
-        promoteForeground(inCall = false)
+        if (!promoteForeground(inCall = false)) {
+          signalingActive = false
+          stopSelf()
+          return START_NOT_STICKY
+        }
         if (primaryUrl.isNotBlank()) {
           usingFallback = false
           reconnectAttempt = 0
@@ -135,29 +165,66 @@ class VoiceCallSignalingService : Service() {
 
   override fun onDestroy() {
     stopped = true
+    signalingActive = false
     disconnectSocket()
     super.onDestroy()
   }
 
-  private fun promoteForeground(inCall: Boolean) {
+  private fun hasPermission(permission: String): Boolean {
+    return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+  }
+
+  private fun resolveForegroundServiceType(inCall: Boolean): Int {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      return 0
+    }
+    if (inCall) {
+      var type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+      } else {
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+        hasPermission(Manifest.permission.RECORD_AUDIO)
+      ) {
+        type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+      }
+      return type
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+      val btPermGranted = hasPermission(Manifest.permission.BLUETOOTH_CONNECT)
+      if (btPermGranted) {
+        type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+      }
+      return type
+    }
+    return 0
+  }
+
+  private fun promoteForeground(inCall: Boolean): Boolean {
     ensureNotificationChannel()
     val notification = buildNotification(inCall)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      val serviceType = if (inCall) {
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or
-          ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-      } else {
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING or
-          ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-      }
-      try {
-        startForeground(NOTIFICATION_ID, notification, serviceType)
-      } catch (e: Exception) {
-        Log.w(TAG, "Foreground promotion fell back: ${e.message}")
-        startForeground(NOTIFICATION_ID, notification)
-      }
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
+    val serviceType = resolveForegroundServiceType(inCall)
+    return try {
+      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+      true
+    } catch (e: SecurityException) {
+      Log.e(TAG, "Foreground service rejected by OS permission check: ${e.message}")
+      VoiceCallEventHub.emit(
+        "onSignalingStateChanged",
+        mapOf("state" to "error", "message" to (e.message ?: "security_exception"))
+      )
+      false
+    } catch (e: Exception) {
+      val isStartBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        e is ForegroundServiceStartNotAllowedException
+      Log.e(TAG, "Foreground promotion failed (startBlocked=$isStartBlocked): ${e.message}")
+      VoiceCallEventHub.emit(
+        "onSignalingStateChanged",
+        mapOf("state" to "error", "message" to (e.message ?: "foreground_promotion_failed"))
+      )
+      false
     }
   }
 
@@ -182,7 +249,7 @@ class VoiceCallSignalingService : Service() {
 
   private fun buildNotification(inCall: Boolean): Notification {
     val iconId = resources.getIdentifier("ic_orca_call_stat", "drawable", packageName)
-      .takeIf { it != 0 } ?: android.R.drawable.stat_sys_phone_call
+      .takeIf { it != 0 } ?: android.R.drawable.sym_def_app_icon
     val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
     val pendingIntent = launchIntent?.let {
       PendingIntent.getActivity(
@@ -260,7 +327,8 @@ class VoiceCallSignalingService : Service() {
   private fun handleSignalingFrame(text: String) {
     try {
       val obj = JSONObject(text)
-      if (obj.optString("type") == "incoming-call") {
+      val eventType = obj.optString("type")
+      if (eventType == "incoming-call") {
         val call = obj.optJSONObject("call") ?: return
         val callId = call.optString("callId")
         val callerName = call.optString("callerDisplayName", "Orca 秘书总机")
@@ -276,7 +344,19 @@ class VoiceCallSignalingService : Service() {
               "ringTimeoutMs" to ringTimeoutMs
             )
           )
-          startActivity(IncomingCallActivity.createIntent(this, callId, callerName, headline))
+          // Route through Telecom + CATEGORY_CALL FullScreenIntent (BAL-safe on Android 14-16).
+          TelecomCallBridge.presentFromSignaling(
+            applicationContext,
+            callId,
+            callerName,
+            headline,
+            ringTimeoutMs
+          )
+        }
+      } else if (eventType == "incoming-call-canceled") {
+        val callId = obj.optString("callId")
+        if (callId.isNotBlank()) {
+          VoiceCallEventHub.emit("onIncomingCallDeclined", mapOf("callId" to callId, "reason" to "canceled"))
         }
       }
     } catch (_: Exception) {

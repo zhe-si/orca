@@ -101,9 +101,17 @@ export const BUTLER_VOICE_METHODS = [
     name: 'butlerVoice.getClientSessionAuth',
     permission: 'workspace',
     share: 'not-shared',
-    callers: { phone: 'paired-desktop', teammate: 'refused' },
+    callers: { phone: 'execution-host', teammate: 'refused' },
     params: null,
     handler: (_params, { runtime }) => runtime.parts.butlerVoice.getClientSessionAuth()
+  }),
+  defineMethod({
+    name: 'butlerVoice.getSignalingCredentials',
+    permission: 'workspace',
+    share: 'not-shared',
+    callers: { phone: 'execution-host', teammate: 'refused' },
+    params: null,
+    handler: (_params, { runtime }) => runtime.parts.butlerVoice.getSignalingCredentials()
   }),
   defineMethod({
     name: 'butlerVoice.buildSessionBrief',

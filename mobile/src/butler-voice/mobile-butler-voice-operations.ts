@@ -1,8 +1,22 @@
 import * as z from 'zod'
 import { bindDeferredRpcOperation, defineRpcOperation } from '../transport/rpc/rpc-operation'
 import { rpcResultVariant } from '../transport/rpc/rpc-operation-result-reader'
+import type { RpcResponse } from '../transport/rpc/rpc-wire-types'
+import type { UnvalidatedRpcRequestPort } from '../transport/rpc/unvalidated-rpc-request-port'
 
 const anyReplySchema = z.unknown()
+
+export async function runButlerVoiceOp<P>(
+  op: Readonly<{
+    request: (client: UnvalidatedRpcRequestPort, params: P) => Promise<RpcResponse>
+    interpret: (response: RpcResponse) => unknown
+  }>,
+  client: UnvalidatedRpcRequestPort,
+  params: P
+): Promise<unknown> {
+  const response = await op.request(client, params)
+  return op.interpret(response)
+}
 
 export const butlerVoiceAuthRead = bindDeferredRpcOperation(
   defineRpcOperation({
@@ -91,5 +105,15 @@ export const butlerVoiceClaimHandoff = bindDeferredRpcOperation(
     acceptance: 'require-result-or-throw-message',
     barrier: 'after-caller-barrier',
     read: rpcResultVariant('butler-voice-handoff-claim', anyReplySchema)
+  })
+)
+
+export const butlerVoiceSignalingCredsRead = bindDeferredRpcOperation(
+  defineRpcOperation({
+    name: 'butlerVoice.signaling-credentials',
+    method: 'butlerVoice.getSignalingCredentials',
+    acceptance: 'require-result-or-throw-message',
+    barrier: 'after-caller-barrier',
+    read: rpcResultVariant('butler-voice-signaling-creds', anyReplySchema)
   })
 )

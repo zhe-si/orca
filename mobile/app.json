@@ -152,6 +152,7 @@
             "buildReactNativeFromSource": true
           },
           "android": {
+            "minSdkVersion": 26,
             "usesCleartextTraffic": true,
             "enableMinifyInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true,

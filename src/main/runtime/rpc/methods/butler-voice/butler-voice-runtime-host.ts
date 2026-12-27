@@ -1,70 +1,33 @@
 import { botHomeMailSession } from '../../../../bots/chats/bot-mail-chat'
 import { botHomeFolder } from '../../../../bots/workspaces/bot-home'
 import type { ButlerVoiceRuntimeHost } from '../../../../butler-voice/runtime-host-contract'
+import { getRuntimeDesktopSurface } from '../../../construction/runtime-desktop-surface'
 import type { RuntimeStore } from '../../../construction/runtime-store-contract'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
 import { deliverQuestionAnswer } from '../../../orchestration/mailbox/questions/question-answer-delivery'
 import { readSessionWorkers } from '../orchestration/worker/session-workers-method'
 import { answerWorkerApproval } from '../orchestration/worker/worker-approval-answer'
+import { ORCHESTRATION_WORKER_START_METHODS } from '../orchestration/worker/worker-start-method'
 
-/** Thin one-way adapter binding OrcaRuntimeService to ButlerVoiceRuntimeHost. */
-export function createButlerVoiceRuntimeHost(
-  runtime: OrcaRuntimeService,
-  getStore: () => RuntimeStore | null
-): ButlerVoiceRuntimeHost {
+function createBotAndWorkerAdapters(
+  runtime: OrcaRuntimeService
+): Pick<
+  ButlerVoiceRuntimeHost,
+  | 'listBotItems'
+  | 'getBotItem'
+  | 'getBotItemEvents'
+  | 'addBotItem'
+  | 'commentBotItem'
+  | 'snoozeBotItem'
+  | 'setBotItemStatus'
+  | 'listSessionWorkers'
+  | 'readWorkerDetails'
+  | 'replyWorkerQuestion'
+  | 'approveWorkerPrompt'
+  | 'spawnResearchWorker'
+> {
   const actor = { kind: 'owner' as const, name: 'Owner' }
-
   return {
-    getSettingsAccess: () => {
-      const store = getStore()
-      const getSettings = store?.getSettings
-      const updateSettings = store?.updateSettings
-      if (!getSettings || !updateSettings) {
-        return null
-      }
-      return {
-        getVoiceSettings: () => getSettings.call(store).voice,
-        updateVoiceSettings: (voice) =>
-          updateSettings.call(store, { voice }, { notifyListeners: true })
-      }
-    },
-    listBots: () =>
-      runtime.bots.list().map((bot) => ({
-        id: bot.id,
-        name: bot.name,
-        homeFolder: botHomeFolder(bot)
-      })),
-    botOfWorkspace: (worktreeId) => runtime.parts.bots.botOfWorkspace(worktreeId),
-    listWorktrees: async () => {
-      const worktrees = await runtime.parts.catalog.listResolvedWorktrees()
-      return worktrees.map((w) => ({
-        id: w.id,
-        displayName: w.displayName,
-        branch: w.branch
-      }))
-    },
-    ensureStructuredAgentSessionHost: async () => {
-      await runtime.ensureStructuredAgentSessionHost()
-    },
-    sendToTerminalPane: async (paneKey, text) => {
-      for (const [ptyId, handle] of runtime.parts.records.handleByPtyId.entries()) {
-        if (runtime.parts.records.ptyPaneKeys.collectWithRaw(ptyId).has(paneKey)) {
-          await runtime.parts.input.sendTerminal(
-            handle,
-            { text, enter: true },
-            { inputKind: 'driving' }
-          )
-          return true
-        }
-      }
-      return false
-    },
-    listAiVaultSessions: (params) => runtime.listAiVaultSessions(params),
-    listArtifacts: () => runtime.artifacts.list({}),
-    readFileChunk: (worktreeId, relativePath, offset, length) =>
-      runtime.readFileExplorerChunk(worktreeId, relativePath, offset, length),
-    readFilePreview: (worktreeId, relativePath, maxBytes) =>
-      runtime.readFileExplorerPreview(worktreeId, relativePath, maxBytes),
     listBotItems: async ({ botId, statuses, limit }) => {
       const page = await runtime.botItems.store().list({
         botId,
@@ -199,6 +162,102 @@ export function createButlerVoiceRuntimeHost(
         { dispatch: dispatchId, prompt: promptId, decision, reason },
         { runtime },
         { answeredBy: 'person', reason: reason ?? null }
+      ),
+    spawnResearchWorker: async ({ sessionId, topic, instructions }) => {
+      const method = ORCHESTRATION_WORKER_START_METHODS.find(
+        (entry) => entry.name === 'orchestration.workerStart'
       )
+      if (!method) {
+        return undefined
+      }
+      const from = sessionId.startsWith('orca_session_id:')
+        ? sessionId
+        : `orca_session_id:${sessionId}`
+      const spec = [
+        '[只读背景调研 · 禁止修改代码或执行写操作]',
+        `调研主题：${topic}`,
+        `具体要求：${instructions}`,
+        '请只读查证后，用 2–4 句通俗大白话先给结论再列最关键证据，通过 worker_done 回报。'
+      ].join('\n')
+      const receipt = await method.handler(
+        {
+          from,
+          spec,
+          taskTitle: `语音调研：${topic.slice(0, 48)}`,
+          worktree: 'current'
+        },
+        { runtime }
+      )
+      if (receipt && typeof receipt === 'object') {
+        if ('dispatchId' in receipt && typeof receipt.dispatchId === 'string') {
+          return { dispatchId: receipt.dispatchId }
+        }
+        if ('dispatch_id' in receipt && typeof receipt.dispatch_id === 'string') {
+          return { dispatchId: receipt.dispatch_id }
+        }
+      }
+      return undefined
+    }
+  }
+}
+
+/** Thin one-way adapter binding OrcaRuntimeService to ButlerVoiceRuntimeHost. */
+export function createButlerVoiceRuntimeHost(
+  runtime: OrcaRuntimeService,
+  getStore: () => RuntimeStore | null
+): ButlerVoiceRuntimeHost {
+  return {
+    getSettingsAccess: () => {
+      const store = getStore()
+      const getSettings = store?.getSettings
+      const updateSettings = store?.updateSettings
+      if (!getSettings || !updateSettings) {
+        return null
+      }
+      return {
+        getVoiceSettings: () => getSettings.call(store).voice,
+        updateVoiceSettings: (voice) =>
+          updateSettings.call(store, { voice }, { notifyListeners: true })
+      }
+    },
+    isDesktopAway: () => getRuntimeDesktopSurface().isAwayForMobileNotifications?.(),
+    listBots: () =>
+      runtime.bots.list().map((bot) => ({
+        id: bot.id,
+        name: bot.name,
+        homeFolder: botHomeFolder(bot)
+      })),
+    botOfWorkspace: (worktreeId) => runtime.parts.bots.botOfWorkspace(worktreeId),
+    listWorktrees: async () => {
+      const worktrees = await runtime.parts.catalog.listResolvedWorktrees()
+      return worktrees.map((w) => ({
+        id: w.id,
+        displayName: w.displayName,
+        branch: w.branch
+      }))
+    },
+    ensureStructuredAgentSessionHost: async () => {
+      await runtime.ensureStructuredAgentSessionHost()
+    },
+    sendToTerminalPane: async (paneKey, text) => {
+      for (const [ptyId, handle] of runtime.parts.records.handleByPtyId.entries()) {
+        if (runtime.parts.records.ptyPaneKeys.collectWithRaw(ptyId).has(paneKey)) {
+          await runtime.parts.input.sendTerminal(
+            handle,
+            { text, enter: true },
+            { inputKind: 'driving' }
+          )
+          return true
+        }
+      }
+      return false
+    },
+    listAiVaultSessions: (params) => runtime.listAiVaultSessions(params),
+    listArtifacts: () => runtime.artifacts.list({}),
+    readFileChunk: (worktreeId, relativePath, offset, length) =>
+      runtime.readFileExplorerChunk(worktreeId, relativePath, offset, length),
+    readFilePreview: (worktreeId, relativePath, maxBytes) =>
+      runtime.readFileExplorerPreview(worktreeId, relativePath, maxBytes),
+    ...createBotAndWorkerAdapters(runtime)
   }
 }

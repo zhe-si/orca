@@ -19,47 +19,81 @@ export type ResearchDispatchContext = {
   injectContext?: typeof injectVoiceSessionContext
 }
 
+const WORKER_POLL_INTERVAL_MS = 1_500
+const WORKER_WAIT_BUDGET_MS = 90_000
+const TERMINAL_WORKER_STATES = new Set(['completed', 'succeeded', 'failed', 'stopped', 'abandoned'])
+
+async function waitForSpawnedWorkerResult(
+  host: ButlerVoiceRuntimeHost,
+  dispatchId: string
+): Promise<string | null> {
+  const deadline = Date.now() + WORKER_WAIT_BUDGET_MS
+  while (Date.now() < deadline) {
+    const details = host.readWorkerDetails(dispatchId)
+    if (TERMINAL_WORKER_STATES.has(details.state)) {
+      const output =
+        details.result?.trim() || details.progressNote?.trim() || details.lastError?.trim()
+      return output || null
+    }
+    await new Promise((resolve) => setTimeout(resolve, WORKER_POLL_INTERVAL_MS))
+  }
+  return null
+}
+
 async function runAsyncResearchAndInject(
   jobId: string,
   topic: string,
   instructions: string,
-  ctx: ResearchDispatchContext
+  ctx: ResearchDispatchContext,
+  workerDispatchId?: string
 ): Promise<void> {
   const findings: string[] = []
-  try {
-    const vaultHits = await searchSessionService({ query: topic, limit: 4 }, 'runtime').catch(
-      () => null
-    )
-    if (vaultHits && typeof vaultHits === 'object') {
-      findings.push(`历史会话线索：${stripTranscriptNoise(JSON.stringify(vaultHits), 600)}`)
+  if (workerDispatchId) {
+    try {
+      const workerResult = await waitForSpawnedWorkerResult(ctx.host, workerDispatchId)
+      if (workerResult) {
+        findings.push(`只读调研 Worker 结论：${stripTranscriptNoise(workerResult, 1_200)}`)
+      }
+    } catch {
+      // Fall through to lightweight runtime scan.
     }
-  } catch {
-    // non-fatal
   }
+  if (findings.length === 0) {
+    try {
+      const vaultHits = await searchSessionService({ query: topic, limit: 4 }, 'runtime').catch(
+        () => null
+      )
+      if (vaultHits && typeof vaultHits === 'object') {
+        findings.push(`历史会话线索：${stripTranscriptNoise(JSON.stringify(vaultHits), 600)}`)
+      }
+    } catch {
+      // non-fatal
+    }
 
-  try {
-    const bots = ctx.host.listBots()
-    const relatedItems: string[] = []
-    for (const bot of bots.slice(0, 5)) {
-      const items = await ctx.host.listBotItems({
-        botId: bot.id,
-        statuses: ['planned', 'working', 'needs_you', 'waiting'],
-        limit: 5
-      })
-      for (const item of items) {
-        if (
-          item.title.toLowerCase().includes(topic.toLowerCase()) ||
-          topic.split(/\s+/).some((word) => word.length >= 2 && item.title.includes(word))
-        ) {
-          relatedItems.push(`${bot.name} #${item.number}: ${item.title} (${item.status})`)
+    try {
+      const bots = ctx.host.listBots()
+      const relatedItems: string[] = []
+      for (const bot of bots.slice(0, 5)) {
+        const items = await ctx.host.listBotItems({
+          botId: bot.id,
+          statuses: ['planned', 'working', 'needs_you', 'waiting'],
+          limit: 5
+        })
+        for (const item of items) {
+          if (
+            item.title.toLowerCase().includes(topic.toLowerCase()) ||
+            topic.split(/\s+/).some((word) => word.length >= 2 && item.title.includes(word))
+          ) {
+            relatedItems.push(`${bot.name} #${item.number}: ${item.title} (${item.status})`)
+          }
         }
       }
+      if (relatedItems.length > 0) {
+        findings.push(`关联事项：${relatedItems.join('；')}`)
+      }
+    } catch {
+      // non-fatal
     }
-    if (relatedItems.length > 0) {
-      findings.push(`关联事项：${relatedItems.join('；')}`)
-    }
-  } catch {
-    // non-fatal
   }
 
   const structuredFindings =
@@ -128,7 +162,13 @@ export async function dispatchBackgroundResearch(
     }
   }
 
-  void runAsyncResearchAndInject(workerDispatchId ?? jobId, topic, instructions, ctx)
+  void runAsyncResearchAndInject(
+    workerDispatchId ?? jobId,
+    topic,
+    instructions,
+    ctx,
+    workerDispatchId
+  )
 
   const ref = workerDispatchId ?? jobId
   const card: ButlerVoiceCompanionCard = {

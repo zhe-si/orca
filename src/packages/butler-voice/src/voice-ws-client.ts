@@ -367,8 +367,14 @@ export class ButlerVoiceWsClient {
       if (typeof data === 'string') {
         this.handleTextFrame(data)
       } else if (data instanceof ArrayBuffer) {
+        if (this._state === 'tool_pending') {
+          this.transitionState('speaking')
+        }
         this.handlers.onAudioChunk?.(new Uint8Array(data))
       } else if (ArrayBuffer.isView(data)) {
+        if (this._state === 'tool_pending') {
+          this.transitionState('speaking')
+        }
         this.handlers.onAudioChunk?.(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
       }
     }
@@ -417,17 +423,25 @@ export class ButlerVoiceWsClient {
         CONFIGURE_TIMEOUT_MS,
         'Timed out waiting for voice session.resumed'
       )
+      if (this.closing) {
+        this.reconnecting = false
+        try {
+          socket.close(1000)
+        } catch {
+          // ignore
+        }
+        this.finishClosed('client_close')
+        return
+      }
       this.socket = socket
       this.reconnecting = false
       this.reconnectUsedForDrop = false
       this.attachLiveSocket(socket)
-      if (this._muted) {
-        this.sendEvent({
-          type: 'input_audio_buffer.mute',
-          event_id: nextEventId(),
-          mute: true
-        })
-      }
+      this.sendEvent({
+        type: 'input_audio_buffer.mute',
+        event_id: nextEventId(),
+        mute: this._muted
+      })
       this.transitionState(resumed.session.state)
       this.handlers.onResumed?.(resumed.session.state)
     } catch {
@@ -442,6 +456,7 @@ export class ButlerVoiceWsClient {
       return
     }
     dispatchVoiceServerEvent(event, this.handlers, {
+      getState: () => this._state,
       transitionState: (next) => this.transitionState(next),
       closeSocketAndFinish: (reason) => {
         if (isSocketOpen(this.socket)) {

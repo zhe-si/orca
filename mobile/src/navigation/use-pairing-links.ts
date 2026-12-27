@@ -9,6 +9,8 @@ import { parseBotLinkTarget } from '../bots/links/bot-link-target'
 import { publishBotLink } from '../bots/links/pending-bot-link'
 import { deliverConnectorReturn } from '../bots/connectors/connector-return-link'
 import { forwardConnectorReturnToShell } from '../mobile-web-shell/session/shell-connector-returns'
+import { requestMobileButlerVoiceCallFromDeepLink } from '../butler-voice/mobile-butler-voice-controller'
+import { isVoiceSecretaryCallDeepLink } from '../butler-voice/mobile-voice-permissions'
 
 export function usePairingLinks(): void {
   const router = useRouter()
@@ -44,6 +46,10 @@ export function usePairingLinks(): void {
         // Return to Home; the bot opens from there once a host claims it.
         router.dismissTo('/')
         publishBotLink(botLink)
+        return
+      }
+      if (isVoiceSecretaryCallDeepLink(url)) {
+        requestMobileButlerVoiceCallFromDeepLink()
       }
     }
 

@@ -174,8 +174,9 @@ describe('DoubaoAsrTranscriptionSession', () => {
     const updateMsg: unknown = JSON.parse(mockSocket!.sentText[0])
     expect(updateMsg).toMatchObject({
       model: 'doubao-asr-realtime-2.0',
-      options: { hotwords: ['Orca', 'ButlerVoice'] }
+      options: { keywords: ['Orca', 'ButlerVoice'] }
     })
+    expect(mockSocket!.sentText[0]).not.toContain('"hotwords"')
 
     // Feed 40ms of 48kHz audio -> resamples to 640 samples (1280 bytes = two 640B 20ms frames)
     const pcm48k = new Float32Array(1920).fill(0.25)
@@ -206,6 +207,37 @@ describe('DoubaoAsrTranscriptionSession', () => {
       { type: 'final', text: '帮我打开语音秘书设置' }
     ])
     expect(session.lastUtterance).toBe('u_1')
+  })
+
+  it('waits for short-word final utterance on finish even before any partial arrives', async () => {
+    const events: DoubaoAsrEvent[] = []
+    let mockSocket: MockAsrSocket | null = null
+    const session = new DoubaoAsrTranscriptionSession({
+      readAuth: async () => ({
+        gatewayUrl: 'https://voice.zhesi.cc:8000',
+        apiKey: 'vk_test_asr_key_1234',
+        voice: 'zh_female_vv_jupiter_bigtts'
+      }),
+      sink: (event) => events.push(event),
+      tailSilenceBatchDelayMs: 0,
+      wsFactory: () => {
+        mockSocket = new MockAsrSocket()
+        queueMicrotask(() => mockSocket?.openAndAccept())
+        return mockSocket
+      }
+    })
+    await session.start()
+    session.feedAudio(new Float32Array(640).fill(0.2), 16_000)
+    const finishPromise = session.finish()
+    setTimeout(() => {
+      mockSocket?.pushJson({
+        type: 'input_audio_transcription.completed',
+        utterance_id: 'u_short',
+        text: '确认'
+      })
+    }, 15)
+    await finishPromise
+    expect(events).toEqual([{ type: 'final', text: '确认' }])
   })
 })
 

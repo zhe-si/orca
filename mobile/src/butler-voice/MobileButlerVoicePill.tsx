@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Pressable, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
@@ -31,9 +31,161 @@ import {
   toggleMobileButlerVoiceMute,
   useMobileButlerVoiceSnapshot
 } from './mobile-butler-voice-controller'
+import type { MobileButlerVoiceSnapshot } from './mobile-butler-voice-store'
 import { MobileButlerVoiceBanners } from './MobileButlerVoiceBanners'
 import { MobileButlerVoiceDrawer } from './MobileButlerVoiceDrawer'
 import { MobileOemPermissionGuide } from './MobileOemPermissionGuide'
+
+function MobileActiveVoiceCallCard({
+  voice,
+  phaseLabel
+}: {
+  voice: MobileButlerVoiceSnapshot
+  phaseLabel: string
+}): React.JSX.Element {
+  const t = useMobileTranslation()
+  const colors = useMobileColors()
+  const styles = useThemedStyles(stylesSheet)
+
+  return (
+    <View style={styles.card}>
+      {voice.antiSpeakerphonePaused ? (
+        <View style={styles.guardBanner}>
+          <ShieldAlert size={14} color={colors.accentBlue} />
+          <Text style={styles.guardText} numberOfLines={1}>
+            {t('butlerVoice.mobile.antiSpeakerphonePaused', 'Paused to prevent speakerphone leak')}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.chipSecondary}
+            onPress={allowMobileSpeakerphoneAndResume}
+          >
+            <Volume2 size={12} color={colors.textPrimary} />
+            <Text style={styles.chipSecondaryText}>
+              {t('butlerVoice.mobile.allowSpeaker', 'Speaker')}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.chipPrimary}
+            onPress={() => void hangUpMobileButlerVoiceCall()}
+          >
+            <Text style={styles.chipPrimaryText}>
+              {t('butlerVoice.mobile.continueText', 'Text')}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      <View style={styles.pill} testID="mobile-butler-voice-pill">
+        <View
+          style={[
+            styles.dot,
+            {
+              backgroundColor:
+                voice.phase === 'speaking'
+                  ? colors.accentBlue
+                  : voice.phase === 'listening'
+                    ? colors.statusGreen
+                    : colors.textMuted
+            }
+          ]}
+        />
+        <View style={styles.textWrap}>
+          <View style={styles.headerRow}>
+            <Text style={styles.phaseText} numberOfLines={1}>
+              {phaseLabel}
+            </Text>
+            {voice.pendingSpeechCount > 0 ? (
+              <View style={styles.badge}>
+                <Sparkles size={11} color={colors.statusGreen} />
+                <Text style={styles.badgeText}>
+                  {t('butlerVoice.mobile.researchReady', 'Research ready')}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+          {voice.subtitle ? (
+            <Text style={styles.subtitleText} numberOfLines={1}>
+              {voice.subtitle}
+            </Text>
+          ) : null}
+        </View>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            voice.muted
+              ? t('butlerVoice.mobile.unmute', 'Unmute')
+              : t('butlerVoice.mobile.mute', 'Mute')
+          }
+          style={styles.iconButton}
+          onPress={toggleMobileButlerVoiceMute}
+        >
+          {voice.muted ? (
+            <MicOff size={16} color={colors.statusRed} />
+          ) : (
+            <Mic size={16} color={colors.textPrimary} />
+          )}
+        </Pressable>
+
+        {voice.phase === 'speaking' ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('butlerVoice.mobile.interrupt', 'Interrupt')}
+            style={styles.iconButton}
+            onPress={interruptMobileButlerVoice}
+          >
+            <Hand size={16} color={colors.textPrimary} />
+          </Pressable>
+        ) : null}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('butlerVoice.mobile.transferDesktop', 'Transfer to desktop')}
+          style={styles.iconButton}
+          onPress={() => void handoffMobileCallToDesktop()}
+        >
+          <Monitor size={15} color={colors.textSecondary} />
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            voice.expanded
+              ? t('butlerVoice.mobile.collapse', 'Collapse cards')
+              : t('butlerVoice.mobile.expand', 'Expand cards')
+          }
+          style={styles.iconButton}
+          onPress={toggleMobileButlerVoiceExpanded}
+        >
+          {voice.expanded ? (
+            <ChevronUp size={16} color={colors.textSecondary} />
+          ) : (
+            <ChevronDown size={16} color={colors.textSecondary} />
+          )}
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('butlerVoice.mobile.hangUp', 'Hang up')}
+          style={styles.hangUpButton}
+          onPress={() => void hangUpMobileButlerVoiceCall()}
+        >
+          <PhoneOff size={15} color={colors.onStatusRed} />
+        </Pressable>
+      </View>
+
+      {voice.expanded ? (
+        <MobileButlerVoiceDrawer
+          companionCards={voice.companionCards}
+          turns={voice.turns}
+          oemGuideOpen={voice.oemGuideOpen}
+        />
+      ) : null}
+    </View>
+  )
+}
 
 /** Non-blocking floating voice secretary pill mounted at the mobile root layout. */
 export function MobileButlerVoicePill(): React.JSX.Element | null {
@@ -43,7 +195,18 @@ export function MobileButlerVoicePill(): React.JSX.Element | null {
   const colors = useMobileColors()
   const styles = useThemedStyles(stylesSheet)
   const rpcContext = useOptionalRpcClientContext()
-  const rpcClient = rpcContext?.getAllClients()[0]?.client ?? null
+  const [hostVersion, setHostVersion] = useState(0)
+
+  useEffect(() => {
+    if (!rpcContext) {
+      return
+    }
+    return rpcContext.subscribeAllHosts(() => {
+      setHostVersion((prev) => prev + 1)
+    })
+  }, [rpcContext])
+
+  const rpcClient = hostVersion >= 0 ? (rpcContext?.getAllClients()[0]?.client ?? null) : null
 
   useEffect(() => {
     if (!rpcClient) {
@@ -102,145 +265,7 @@ export function MobileButlerVoicePill(): React.JSX.Element | null {
       ) : null}
 
       {hasCall && voice.phase !== 'error' ? (
-        <View style={styles.card}>
-          {voice.antiSpeakerphonePaused ? (
-            <View style={styles.guardBanner}>
-              <ShieldAlert size={14} color={colors.accentBlue} />
-              <Text style={styles.guardText} numberOfLines={1}>
-                {t(
-                  'butlerVoice.mobile.antiSpeakerphonePaused',
-                  'Paused to prevent speakerphone leak'
-                )}
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                style={styles.chipSecondary}
-                onPress={allowMobileSpeakerphoneAndResume}
-              >
-                <Volume2 size={12} color={colors.textPrimary} />
-                <Text style={styles.chipSecondaryText}>
-                  {t('butlerVoice.mobile.allowSpeaker', 'Speaker')}
-                </Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                style={styles.chipPrimary}
-                onPress={() => void hangUpMobileButlerVoiceCall()}
-              >
-                <Text style={styles.chipPrimaryText}>
-                  {t('butlerVoice.mobile.continueText', 'Text')}
-                </Text>
-              </Pressable>
-            </View>
-          ) : null}
-
-          <View style={styles.pill} testID="mobile-butler-voice-pill">
-            <View
-              style={[
-                styles.dot,
-                {
-                  backgroundColor:
-                    voice.phase === 'speaking'
-                      ? colors.accentBlue
-                      : voice.phase === 'listening'
-                        ? colors.statusGreen
-                        : colors.textMuted
-                }
-              ]}
-            />
-            <View style={styles.textWrap}>
-              <View style={styles.headerRow}>
-                <Text style={styles.phaseText} numberOfLines={1}>
-                  {phaseLabel}
-                </Text>
-                {voice.pendingSpeechCount > 0 ? (
-                  <View style={styles.badge}>
-                    <Sparkles size={11} color={colors.statusGreen} />
-                    <Text style={styles.badgeText}>
-                      {t('butlerVoice.mobile.researchReady', 'Research ready')}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-              {voice.subtitle ? (
-                <Text style={styles.subtitleText} numberOfLines={1}>
-                  {voice.subtitle}
-                </Text>
-              ) : null}
-            </View>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                voice.muted
-                  ? t('butlerVoice.mobile.unmute', 'Unmute')
-                  : t('butlerVoice.mobile.mute', 'Mute')
-              }
-              style={styles.iconButton}
-              onPress={toggleMobileButlerVoiceMute}
-            >
-              {voice.muted ? (
-                <MicOff size={16} color={colors.statusRed} />
-              ) : (
-                <Mic size={16} color={colors.textPrimary} />
-              )}
-            </Pressable>
-
-            {voice.phase === 'speaking' ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('butlerVoice.mobile.interrupt', 'Interrupt')}
-                style={styles.iconButton}
-                onPress={interruptMobileButlerVoice}
-              >
-                <Hand size={16} color={colors.textPrimary} />
-              </Pressable>
-            ) : null}
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('butlerVoice.mobile.transferDesktop', 'Transfer to desktop')}
-              style={styles.iconButton}
-              onPress={() => void handoffMobileCallToDesktop()}
-            >
-              <Monitor size={15} color={colors.textSecondary} />
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                voice.expanded
-                  ? t('butlerVoice.mobile.collapse', 'Collapse cards')
-                  : t('butlerVoice.mobile.expand', 'Expand cards')
-              }
-              style={styles.iconButton}
-              onPress={toggleMobileButlerVoiceExpanded}
-            >
-              {voice.expanded ? (
-                <ChevronUp size={16} color={colors.textSecondary} />
-              ) : (
-                <ChevronDown size={16} color={colors.textSecondary} />
-              )}
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('butlerVoice.mobile.hangUp', 'Hang up')}
-              style={styles.hangUpButton}
-              onPress={() => void hangUpMobileButlerVoiceCall()}
-            >
-              <PhoneOff size={15} color={colors.onStatusRed} />
-            </Pressable>
-          </View>
-
-          {voice.expanded ? (
-            <MobileButlerVoiceDrawer
-              companionCards={voice.companionCards}
-              turns={voice.turns}
-              oemGuideOpen={voice.oemGuideOpen}
-            />
-          ) : null}
-        </View>
+        <MobileActiveVoiceCallCard voice={voice} phaseLabel={phaseLabel} />
       ) : null}
 
       <MobileOemPermissionGuide

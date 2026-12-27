@@ -132,6 +132,45 @@ export type VoiceServerEvent =
   | { type: 'context.injected'; event_id?: string; status: 'applied' | 'queued' }
   | { type: 'error'; event_id?: string; logid?: string; error: VoiceServerErrorPayload }
 
+/** Returns true for loopback, RFC1918 private LAN, and RFC6598/WireGuard/Tailscale addresses. */
+export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
+  const host = rawHostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+  if (!host) {
+    return false
+  }
+  if (host === 'localhost' || host === '::1' || host.endsWith('.local')) {
+    return true
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (!ipv4Match) {
+    return false
+  }
+  const a = Number(ipv4Match[1])
+  const b = Number(ipv4Match[2])
+  const c = Number(ipv4Match[3])
+  const d = Number(ipv4Match[4])
+  if (a > 255 || b > 255 || c > 255 || d > 255) {
+    return false
+  }
+  if (a === 127 || a === 10) {
+    return true
+  }
+  if (a === 172 && b >= 16 && b <= 31) {
+    return true
+  }
+  if (a === 192 && b === 168) {
+    return true
+  }
+  // RFC 6598 / WireGuard / Tailscale CGNAT space (100.64.0.0/10)
+  if (a === 100 && b >= 64 && b <= 127) {
+    return true
+  }
+  return false
+}
+
 export function normalizeVoiceGatewayUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim()
   if (!trimmed) {
@@ -140,6 +179,11 @@ export function normalizeVoiceGatewayUrl(rawUrl: string): string {
   const parsed = new URL(trimmed)
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Voice gateway URL must use http:// or https://')
+  }
+  if (parsed.protocol === 'http:' && !isPrivateOrLoopbackHost(parsed.hostname)) {
+    throw new Error(
+      'Public voice gateway URL must use https:// (http:// is allowed only on loopback or private/WireGuard networks)'
+    )
   }
   if (parsed.search || parsed.hash) {
     throw new Error('Voice gateway URL must not include query parameters or hash')

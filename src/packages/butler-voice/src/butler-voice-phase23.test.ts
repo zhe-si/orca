@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  buildCallSummary,
   ButlerVoiceWsClient,
   CallHangupController,
+  IdleSpeechGate,
   matchesLocalEndPhrase,
+  normalizeVoiceGatewayUrl,
   SILENCE_CHECK_PROMPT,
   TimedHandsFreeStandby,
   VOICE_PROTOCOL_VERSION,
@@ -86,7 +89,7 @@ describe('four-way natural hangup controller', () => {
   it('supports semantic end_voice_call drain, headset disconnect, local phrase, and 90s+15s silence timeout', async () => {
     vi.useFakeTimers()
 
-    // 1. Semantic tool waits for audio drain
+    // 1. Semantic tool ignores stale drains before farewell starts, then hangs up after farewell drains
     const hangupReasons: string[] = []
     const c1 = new CallHangupController({
       onSilenceCheck: () => undefined,
@@ -94,7 +97,9 @@ describe('four-way natural hangup controller', () => {
     })
     c1.start()
     c1.requestEndAfterDrain()
+    c1.onAudioDrained()
     expect(hangupReasons).toEqual([])
+    c1.noteAssistantActivity()
     c1.onAudioDrained()
     expect(hangupReasons).toEqual(['semantic_tool'])
     c1.dispose()
@@ -270,5 +275,157 @@ describe('TimedHandsFreeStandby (30 / 60 min explicit mobile standby)', () => {
     expect(woke).toHaveBeenCalledTimes(1)
     expect(standby.getState().active).toBe(false)
     expect(standby.getState().lastReason).toBe('woke')
+  })
+})
+
+describe('P1 protocol, speech-gate watchdog, summary accuracy & URL security hardening', () => {
+  it('enforces https:// for public gateway URLs while allowing loopback and private/WireGuard http://', () => {
+    expect(normalizeVoiceGatewayUrl('https://voice.zhesi.cc:8000/')).toBe(
+      'https://voice.zhesi.cc:8000'
+    )
+    expect(normalizeVoiceGatewayUrl('http://127.0.0.1:8020')).toBe('http://127.0.0.1:8020')
+    expect(normalizeVoiceGatewayUrl('http://100.64.0.2:8020')).toBe('http://100.64.0.2:8020')
+    expect(normalizeVoiceGatewayUrl('http://192.168.1.5:8020')).toBe('http://192.168.1.5:8020')
+    expect(() => normalizeVoiceGatewayUrl('http://voice.zhesi.cc:8000')).toThrow(/https:\/\//)
+  })
+
+  it('transitions tool_pending -> speaking on response output & ignores null response_id cancel', async () => {
+    const sockets: HandoffFakeSocket[] = []
+    const states: string[] = []
+    const canceledIds: (string | null)[] = []
+    const wsFactory = (url: string, protocols: string[]) => {
+      const ws = new HandoffFakeSocket(url, protocols)
+      sockets.push(ws)
+      return ws
+    }
+
+    const client = new ButlerVoiceWsClient({
+      onStateChange: (state) => states.push(state),
+      onResponseCanceled: (id) => canceledIds.push(id)
+    })
+    const connectPromise = client.connect({
+      gatewayUrl: 'https://voice.example.test',
+      apiKey: 'secret-key',
+      model: 'doubao-dialogue-1.2.6.1',
+      wsFactory
+    })
+    sockets[0].open()
+    await Promise.resolve()
+    sockets[0].pushJson({
+      type: 'session.created',
+      protocol: VOICE_PROTOCOL_VERSION,
+      session: { id: 'sess_p1', state: 'pending' }
+    })
+    await Promise.resolve()
+    const parsed: unknown = JSON.parse(sockets[0].sentText[0])
+    const eventId =
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'event_id' in parsed &&
+      typeof parsed.event_id === 'string'
+        ? parsed.event_id
+        : ''
+    sockets[0].pushJson({
+      type: 'session.updated',
+      event_id: eventId,
+      session: { id: 'sess_p1', state: 'listening' }
+    })
+    await connectPromise
+
+    sockets[0].pushJson({
+      type: 'tool.call',
+      call_id: 'tc1',
+      name: 'list_and_show_items',
+      arguments: '{}',
+      batch_id: 'b1'
+    })
+    expect(client.state).toBe('tool_pending')
+
+    // Output text delta after tool_pending must transition state back to speaking.
+    sockets[0].pushJson({
+      type: 'response.output_text.delta',
+      response_id: 'r1',
+      delta: '查到了'
+    })
+    expect(client.state).toBe('speaking')
+
+    // Empty cancel ack (response_id absent) must not transition state away from speaking.
+    sockets[0].pushJson({ type: 'response.canceled', reason: 'client' })
+    expect(client.state).toBe('speaking')
+    expect(canceledIds).toEqual([null])
+    expect(states).toContain('tool_pending')
+  })
+
+  it('unblocks IdleSpeechGate after 5s silence watchdog or noteUserSpeechFailed', async () => {
+    vi.useFakeTimers()
+    const spoken: string[] = []
+    const gate = new IdleSpeechGate({
+      minUserIdleMs: 1_500,
+      userSpeechHoldTimeoutMs: 5_000,
+      onSpeak: (ann) => {
+        spoken.push(ann.text)
+      }
+    })
+    gate.setSessionState('listening')
+    gate.noteUserSpeechStarted()
+    gate.enqueue('job1', '调研1完成了')
+    expect(spoken).toEqual([])
+
+    // Failed transcription unblocks immediately after idle gap
+    gate.noteUserSpeechFailed()
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(spoken).toEqual(['调研1完成了'])
+
+    // Ghost speech started with no completed -> 5s watchdog resets userSpeaking & flushes
+    gate.noteUserSpeechStarted()
+    gate.enqueue('job2', '调研2完成了')
+    await vi.advanceTimersByTimeAsync(4_900)
+    expect(spoken).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(spoken).toEqual(['调研1完成了', '调研2完成了'])
+    gate.dispose()
+  })
+
+  it('classifies pure read-only status checks as chitchat and avoids repeating send_to_main_agent in follow-ups', () => {
+    const readonlySummary = buildCallSummary({
+      callId: 'c_ro',
+      startedAt: 1_000,
+      endedAt: 15_000,
+      targetLabel: '主会话',
+      archivePath: '/tmp/c_ro.md',
+      turns: [
+        { role: 'user', text: '帮我看下现在什么状态？', timestamp: 2_000 },
+        {
+          role: 'assistant',
+          text: '一切正常，没有阻塞。',
+          playedText: '一切正常，没有阻塞。',
+          timestamp: 5_000
+        }
+      ],
+      toolRecords: []
+    })
+    expect(readonlySummary.classification).toBe('chitchat')
+
+    const deduped = buildCallSummary({
+      callId: 'c_dedup',
+      startedAt: 1_000,
+      endedAt: 20_000,
+      targetLabel: '主会话',
+      archivePath: '/tmp/c_dedup.md',
+      turns: [{ role: 'user', text: '帮我修复登录页的超时提示', timestamp: 2_000 }],
+      toolRecords: [
+        {
+          callId: 'tc_send',
+          toolName: 'send_to_main_agent',
+          argsSummary: '帮我修复登录页的超时提示',
+          resultSummary: '已发给主会话执行：帮我修复登录页的超时提示',
+          mutated: true,
+          referenceIds: [],
+          executedAt: 4_000
+        }
+      ]
+    })
+    expect(deduped.classification).toBe('actionable')
+    expect(deduped.followUps).toEqual([])
   })
 })

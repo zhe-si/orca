@@ -5,18 +5,21 @@ import {
   ButlerVoiceWsClient,
   CallHangupController,
   IdleSpeechGate,
+  normalizeOpeningContextPairs,
   PlaybackPositionTracker,
   VOICE_DIALOGUE_MODEL_ID,
   VOICE_OUTPUT_SAMPLE_RATE,
   type ButlerVoiceClientSessionAuth,
   type ButlerVoiceRuntimeEvent,
   type ButlerVoiceSessionBrief,
-  type ButlerVoiceSessionTarget
+  type ButlerVoiceSessionTarget,
+  type ButlerVoiceTranscriptTurn
 } from '../../../src/packages/butler-voice/src'
 import {
   butlerVoiceAuthRead,
   butlerVoiceBriefRead,
-  butlerVoiceCallRegister
+  butlerVoiceCallRegister,
+  runButlerVoiceOp
 } from './mobile-butler-voice-operations'
 import { emitMobileVoiceSnapshot, getMobileVoiceSnapshot } from './mobile-butler-voice-store'
 import {
@@ -27,6 +30,7 @@ import {
   createMobileVoiceAudioBridge,
   type MobileVoiceAudioBridge
 } from './mobile-voice-audio-bridge'
+import { ensureAndroidVoiceCallPermissions } from './mobile-voice-permissions'
 
 export type ActiveMobileCall = {
   callId: string
@@ -50,6 +54,7 @@ export async function mountMobileVoiceSession(params: {
   target: ButlerVoiceSessionTarget
   overrideGreeting?: string
   resumeSessionId?: string
+  fallbackTurns?: readonly ButlerVoiceTranscriptTurn[]
   getActiveCall: () => ActiveMobileCall | null
   setActiveCall: (call: ActiveMobileCall) => void
   hangUp: () => Promise<void>
@@ -57,17 +62,17 @@ export async function mountMobileVoiceSession(params: {
   const { callId, startedAt, rpcClient, target, overrideGreeting, resumeSessionId } = params
   const audio = createMobileVoiceAudioBridge()
   const tracker = new PlaybackPositionTracker(VOICE_OUTPUT_SAMPLE_RATE)
+  let wsClient: ButlerVoiceWsClient | null = null
+  let speechGate: IdleSpeechGate | null = null
+  let hangupController: CallHangupController | null = null
 
   try {
-    const authRaw = await butlerVoiceAuthRead.run(rpcClient, undefined)
+    await ensureAndroidVoiceCallPermissions()
+    const authRaw = await runButlerVoiceOp(butlerVoiceAuthRead, rpcClient, undefined)
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RPC butlerVoice.getClientSessionAuth returns ButlerVoiceClientSessionAuth.
     const auth = authRaw as ButlerVoiceClientSessionAuth
-    const briefRaw = resumeSessionId ? null : await butlerVoiceBriefRead.run(rpcClient, { target })
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RPC butlerVoice.buildSessionBrief returns ButlerVoiceSessionBrief.
-    const brief = briefRaw as ButlerVoiceSessionBrief | null
 
-    let wsClient: ButlerVoiceWsClient
-    const speechGate = new IdleSpeechGate({
+    const gate = new IdleSpeechGate({
       onSpeak: (announcement) => {
         wsClient?.say(announcement.text)
       },
@@ -75,7 +80,8 @@ export async function mountMobileVoiceSession(params: {
         emitMobileVoiceSnapshot({ pendingSpeechCount })
       }
     })
-    const hangupController = new CallHangupController({
+    speechGate = gate
+    const hangup = new CallHangupController({
       onSilenceCheck: (prompt) => {
         wsClient?.say(prompt)
       },
@@ -83,18 +89,19 @@ export async function mountMobileVoiceSession(params: {
         void params.hangUp()
       }
     })
+    hangupController = hangup
 
-    wsClient = new ButlerVoiceWsClient(
+    const client = new ButlerVoiceWsClient(
       createMobileVoiceWsHandlers({
         callId,
         rpcClient,
         target,
         audio,
         tracker,
-        speechGate,
-        hangupController,
+        speechGate: gate,
+        hangupController: hangup,
         getActiveCall: params.getActiveCall,
-        getWsClient: () => wsClient,
+        getWsClient: () => client,
         getTurns: () => getMobileVoiceSnapshot().turns,
         getToolRecords: () => getMobileVoiceSnapshot().toolRecords,
         getCards: () => getMobileVoiceSnapshot().companionCards,
@@ -102,31 +109,61 @@ export async function mountMobileVoiceSession(params: {
         hangUp: params.hangUp
       })
     )
+    wsClient = client
 
-    const sessionId = resumeSessionId
-      ? (
-          await wsClient.resume({
+    const connectFresh = async (
+      handoffTurns?: readonly ButlerVoiceTranscriptTurn[]
+    ): Promise<string> => {
+      const briefRaw = await runButlerVoiceOp(butlerVoiceBriefRead, rpcClient, { target })
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RPC butlerVoice.buildSessionBrief returns ButlerVoiceSessionBrief.
+      const brief = briefRaw as ButlerVoiceSessionBrief
+      const carriedContext =
+        handoffTurns && handoffTurns.length > 0
+          ? normalizeOpeningContextPairs(
+              handoffTurns.map((turn) => ({
+                role: turn.role,
+                text: turn.role === 'assistant' && turn.playedText ? turn.playedText : turn.text
+              }))
+            )
+          : brief.openingContext
+      const connected = await client.connect({
+        gatewayUrl: auth.gatewayUrl,
+        apiKey: auth.apiKey,
+        model: VOICE_DIALOGUE_MODEL_ID,
+        instructions: brief.systemPrompt,
+        context: carriedContext.length > 0 ? carriedContext : brief.openingContext,
+        greeting:
+          overrideGreeting ??
+          (handoffTurns && handoffTurns.length > 0
+            ? '老板，手机这边接上刚才的通话了，咱们接着聊。'
+            : brief.greeting),
+        tools: BUTLER_VOICE_TOOLS,
+        options: { voice: auth.voice }
+      })
+      return connected.sessionId
+    }
+
+    let sessionId: string
+    if (resumeSessionId) {
+      try {
+        sessionId = (
+          await client.resume({
             gatewayUrl: auth.gatewayUrl,
             apiKey: auth.apiKey,
             sessionId: resumeSessionId
           })
         ).sessionId
-      : (
-          await wsClient.connect({
-            gatewayUrl: auth.gatewayUrl,
-            apiKey: auth.apiKey,
-            model: VOICE_DIALOGUE_MODEL_ID,
-            instructions: brief!.systemPrompt,
-            context: brief!.openingContext,
-            greeting: overrideGreeting ?? brief!.greeting,
-            tools: BUTLER_VOICE_TOOLS,
-            options: { voice: auth.voice }
-          })
-        ).sessionId
+      } catch {
+        // Graceful fallback when 30s gateway resume window expired or restarted.
+        sessionId = await connectFresh(params.fallbackTurns)
+      }
+    } else {
+      sessionId = await connectFresh()
+    }
 
     OrcaVoiceCall?.setCallAudioActive(true)
     await audio.start((pcm) => {
-      wsClient.sendAudio(pcm)
+      client.sendAudio(pcm)
     })
 
     const unsubscribeEvents = rpcClient.subscribe(
@@ -150,7 +187,7 @@ export async function mountMobileVoiceSession(params: {
               12
             )
           })
-          speechGate.enqueue(event.jobId, event.summaryForSpeech)
+          gate.enqueue(event.jobId, event.summaryForSpeech)
         }
       }
     )
@@ -160,24 +197,33 @@ export async function mountMobileVoiceSession(params: {
       rpcClient,
       target,
       startedAt,
-      wsClient,
+      wsClient: client,
       audio,
       tracker,
-      speechGate,
-      hangupController,
+      speechGate: gate,
+      hangupController: hangup,
       unsubscribeEvents,
       activeResponseText: '',
       finishing: false
     })
 
-    await butlerVoiceCallRegister
-      .run(rpcClient, { callId, voiceSessionId: sessionId, target })
-      .catch(() => undefined)
+    await runButlerVoiceOp(butlerVoiceCallRegister, rpcClient, {
+      callId,
+      voiceSessionId: sessionId,
+      target
+    }).catch(() => undefined)
 
-    speechGate.setSessionState(wsClient.state)
-    hangupController.start()
+    gate.setSessionState(client.state)
+    hangup.start()
     emitMobileVoiceSnapshot({ phase: 'listening', antiSpeakerphonePaused: false })
   } catch (error) {
+    // Always close any already-opened WebSocket session if audio capture or registration fails.
+    hangupController?.dispose()
+    speechGate?.dispose()
+    if (wsClient) {
+      await wsClient.close().catch(() => undefined)
+    }
+    OrcaVoiceCall?.endCall(callId)
     OrcaVoiceCall?.setCallAudioActive(false)
     audio.stop()
     emitMobileVoiceSnapshot({ phase: 'error', errorMessage: errorMessage(error) })

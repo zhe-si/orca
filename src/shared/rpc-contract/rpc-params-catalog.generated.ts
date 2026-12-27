@@ -1877,6 +1877,7 @@ export const RPC_PARAMS_BY_METHOD = {
   'butlerVoice.finishCall': ButlerVoiceFinishCallParams,
   'butlerVoice.getClientSessionAuth': null,
   'butlerVoice.getConfig': null,
+  'butlerVoice.getSignalingCredentials': null,
   'butlerVoice.getSwitchboardConfig': null,
   'butlerVoice.initiateHandoff': ButlerVoiceInitiateHandoffParams,
   'butlerVoice.registerCall': ButlerVoiceRegisterCallParams,

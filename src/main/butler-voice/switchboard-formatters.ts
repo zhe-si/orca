@@ -20,7 +20,7 @@ const HIGH_PRIORITY_PATTERNS = [
 export function isInDndWindow(timestamp: number, config: ButlerVoiceSwitchboardConfig): boolean {
   const date = new Date(timestamp)
   const currentMinutes = date.getHours() * 60 + date.getMinutes()
-  const startMinutes = config.dndStartHour * 60
+  const startMinutes = config.dndStartHour * 60 + (config.dndStartMinute ?? 0)
   const endMinutes = config.dndEndHour * 60 + config.dndEndMinute
   if (startMinutes === endMinutes) {
     return false

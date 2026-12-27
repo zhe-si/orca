@@ -62,6 +62,13 @@ function normalizeConfig(raw: unknown): ButlerVoiceSwitchboardConfig {
         Math.round(readNumber(obj, 'dndStartHour', DEFAULT_SWITCHBOARD_CONFIG.dndStartHour))
       )
     ),
+    dndStartMinute: Math.min(
+      59,
+      Math.max(
+        0,
+        Math.round(readNumber(obj, 'dndStartMinute', DEFAULT_SWITCHBOARD_CONFIG.dndStartMinute))
+      )
+    ),
     dndEndHour: Math.min(
       23,
       Math.max(0, Math.round(readNumber(obj, 'dndEndHour', DEFAULT_SWITCHBOARD_CONFIG.dndEndHour)))

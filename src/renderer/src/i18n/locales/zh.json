@@ -25156,7 +25156,8 @@
             "whisperTurbo": "语言最多（约 100 种），没有 GPU 时较慢",
             "senseVoice": "速度快，适用于中文、日语和韩语",
             "nemotron": "{{languages}} 种语言，包括阿拉伯语、印地语和日语"
-          }
+          },
+          "sendsToButlerDoubao": "实时流式传输至自建语音网关（豆包 ASR 2.0），支持中英文边说边上屏。"
         },
         "vocabulary": {
           "title": "词汇",
@@ -36734,5 +36735,74 @@
   "resetUndo": {
     "message": "{{setting}} 已重置为默认值",
     "undo": "撤销"
+  },
+  "butlerVoice": {
+    "toast": {
+      "archivedOnly": "语音通话已本地归档（纯闲聊/查信息，不打扰主会话）。",
+      "summaryQueued": "通话纪要已自动入队发送至主会话。",
+      "summarySent": "通话纪要已自动发往主会话并启动后续工作。",
+      "summaryArchivedFallback": "通话纪要已本地归档，但自动回写主会话失败。"
+    },
+    "error": {
+      "generic": "语音秘书连接失败"
+    },
+    "bar": {
+      "dismissError": "关闭语音错误提示",
+      "researchReady": "调研完成",
+      "unmute": "取消静音",
+      "mute": "静音麦克风",
+      "interrupt": "打断秘书说话",
+      "collapseDrawer": "收起字幕与伴随卡片",
+      "expandDrawer": "展开字幕与伴随卡片",
+      "hangUp": "挂断",
+      "transferToPhone": "转到手机继续聊"
+    },
+    "phase": {
+      "connecting": "连接中…",
+      "speaking": "秘书发言中",
+      "toolPending": "正在核查工具…",
+      "ending": "正在整理纪要…",
+      "muted": "已静音",
+      "listening": "正在聆听"
+    },
+    "drawer": {
+      "you": "你",
+      "secretary": "语音秘书",
+      "empty": "实时字幕和伴随卡片会显示在这里。"
+    },
+    "button": {
+      "endCall": "结束语音秘书通话",
+      "startCall": "与语音秘书实时通话"
+    },
+    "settings": {
+      "saved": "语音秘书网关设置已安全保存。",
+      "saveFailed": "无法保存语音秘书网关设置。",
+      "cleared": "语音秘书业务密钥已清除。",
+      "clearFailed": "无法清除语音秘书业务密钥。",
+      "title": "语音秘书与豆包流式识别",
+      "description": "连接自建语音网关，开启全双工语音秘书通话与默认豆包实时流式听写。",
+      "gatewayUrlLabel": "语音网关地址",
+      "gatewayUrlPlaceholder": "https://voice.zhesi.cc:8000",
+      "apiKeyLabel": "业务密钥",
+      "apiKeySavedPlaceholder": "已配置（{{masked}}）",
+      "apiKeyPlaceholder": "输入语音网关业务密钥",
+      "voiceIdLabel": "秘书音色 ID",
+      "voiceIdPlaceholder": "zh_female_vv_jupiter_bigtts",
+      "saveButton": "保存并设为默认豆包听写",
+      "clearButton": "清除密钥",
+      "switchboardTitle": "P0 秘书总机主动来电",
+      "switchboardDesc": "仅在离开电脑满 2 分钟且有待拍板事项或预约回拨时振铃致电，勿扰时段静默。",
+      "enabled": "已开启",
+      "disabled": "已关闭",
+      "switchboardSaved": "秘书总机勿扰与来电规则已更新。",
+      "dndStartTime": "勿扰开始时间",
+      "dndEndTime": "勿扰结束时间"
+    },
+    "handoff": {
+      "sentToMobile": "通话已转到手机，请在 30 秒内点击手机端接续。",
+      "expired": "跨端通话接力已超过 30 秒窗口，请重新发起。",
+      "incomingFromMobile": "收到来自手机的语音通话接力",
+      "pickup": "在电脑继续聊"
+    }
   }
 }

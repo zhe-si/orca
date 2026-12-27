@@ -8,6 +8,7 @@ import {
   type ButlerVoiceIncomingCallEvent,
   type ButlerVoiceRuntimeEvent,
   type ButlerVoiceSessionTarget,
+  type ButlerVoiceSignalingCredentials,
   type ButlerVoiceToolExecuteResult,
   type HandsFreeDurationMinutes
 } from '../../../src/packages/butler-voice/src'
@@ -18,8 +19,11 @@ import {
   butlerVoiceClaimHandoff,
   butlerVoiceDeclineIncoming,
   butlerVoiceInitiateHandoff,
-  butlerVoiceToolExecute
+  butlerVoiceSignalingCredsRead,
+  butlerVoiceToolExecute,
+  runButlerVoiceOp
 } from './mobile-butler-voice-operations'
+import { MobileStandbyAudioRunner } from './mobile-butler-voice-standby-runner'
 import {
   INITIAL_MOBILE_VOICE_SNAPSHOT,
   emitMobileVoiceSnapshot,
@@ -27,12 +31,14 @@ import {
   useMobileButlerVoiceSnapshot
 } from './mobile-butler-voice-store'
 import type { MobileRpcClientLike } from './mobile-butler-voice-ws-handlers'
+import { ensureAndroidVoiceCallPermissions } from './mobile-voice-permissions'
 
 export { useMobileButlerVoiceSnapshot }
 
 let activeMobileCall: ActiveMobileCall | null = null
 let boundRpcClient: MobileRpcClientLike | null = null
 let nativeListenersBound = false
+let pendingDeepLinkCall = false
 let callSeq = 0
 
 function createCallId(): string {
@@ -40,17 +46,23 @@ function createCallId(): string {
   return `mcall_${Date.now().toString(36)}_${callSeq}`
 }
 
+let standbyAudioRunner: MobileStandbyAudioRunner | null = null
+
 const handsFreeStandby = new TimedHandsFreeStandby({
   onStateChange: (handsFree) => emitMobileVoiceSnapshot({ handsFree }),
   onWakeTriggered: () => {
+    standbyAudioRunner?.stop()
     if (boundRpcClient && !activeMobileCall) {
       void startMobileButlerVoiceCall(boundRpcClient, { mode: 'structured' })
     }
   },
   onReleaseMic: () => {
+    standbyAudioRunner?.stop()
     OrcaVoiceCall?.setCallAudioActive(false)
   }
 })
+
+standbyAudioRunner = new MobileStandbyAudioRunner(handsFreeStandby, () => boundRpcClient)
 
 function bindNativeCallListeners(): void {
   if (nativeListenersBound || !OrcaVoiceCall) {
@@ -78,7 +90,7 @@ function bindNativeCallListeners(): void {
 
   OrcaVoiceCall.addListener('onIncomingCallAnswered', (payload) => {
     const callId = typeof payload.callId === 'string' ? payload.callId : ''
-    if (callId && boundRpcClient) {
+    if (callId && boundRpcClient && activeMobileCall?.callId !== callId) {
       void answerMobileIncomingCall(boundRpcClient, callId)
     }
   })
@@ -97,10 +109,39 @@ function bindNativeCallListeners(): void {
   })
 }
 
-/** Subscribes to host-level Switchboard incoming calls & desktop-to-mobile handoffs. */
+/** Connects native Android keep-alive signaling Foreground Service using authenticated host credentials. */
+export async function startMobileSignalingKeepAlive(
+  rpcClient: MobileRpcClientLike | null = boundRpcClient
+): Promise<boolean> {
+  if (!OrcaVoiceCall || !rpcClient) {
+    return false
+  }
+  await ensureAndroidVoiceCallPermissions()
+  try {
+    const raw = await runButlerVoiceOp(butlerVoiceSignalingCredsRead, rpcClient, undefined)
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: butlerVoice.getSignalingCredentials returns ButlerVoiceSignalingCredentials.
+    const creds = raw as ButlerVoiceSignalingCredentials
+    return OrcaVoiceCall.startSignalingService({
+      primaryUrl: creds.primaryUrl,
+      fallbackUrl: creds.fallbackUrl,
+      authHeader: creds.authHeader
+    })
+  } catch {
+    return false
+  }
+}
+
+/** Subscribes to host-level Switchboard incoming calls, desktop handoffs, and boots keep-alive signaling. */
 export function attachMobileButlerVoiceRpc(rpcClient: MobileRpcClientLike): () => void {
   boundRpcClient = rpcClient
   bindNativeCallListeners()
+  void startMobileSignalingKeepAlive(rpcClient)
+
+  if (pendingDeepLinkCall && !activeMobileCall) {
+    pendingDeepLinkCall = false
+    void startMobileButlerVoiceCall(rpcClient, { mode: 'structured' })
+  }
+
   return rpcClient.subscribe('butlerVoice.eventsSubscribe', {}, (raw) => {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: butlerVoice.eventsSubscribe emits validated ButlerVoiceRuntimeEvent envelopes.
     const event = raw as ButlerVoiceRuntimeEvent
@@ -134,10 +175,24 @@ export function attachMobileButlerVoiceRpc(rpcClient: MobileRpcClientLike): () =
   })
 }
 
+/** Triggered by `orca://voice-secretary/call` (e.g. Android VoiceInteractionService long-press wake). */
+export function requestMobileButlerVoiceCallFromDeepLink(): void {
+  if (activeMobileCall) {
+    return
+  }
+  if (boundRpcClient) {
+    pendingDeepLinkCall = false
+    void startMobileButlerVoiceCall(boundRpcClient, { mode: 'structured' })
+    return
+  }
+  pendingDeepLinkCall = true
+}
+
 export async function startMobileButlerVoiceCall(
   rpcClient: MobileRpcClientLike,
   target: ButlerVoiceSessionTarget,
-  overrideGreeting?: string
+  overrideGreeting?: string,
+  existingCallId?: string
 ): Promise<void> {
   boundRpcClient = rpcClient
   bindNativeCallListeners()
@@ -147,7 +202,7 @@ export async function startMobileButlerVoiceCall(
   if (activeMobileCall) {
     await hangUpMobileButlerVoiceCall()
   }
-  const callId = createCallId()
+  const callId = existingCallId || createCallId()
   const startedAt = Date.now()
   emitMobileVoiceSnapshot({
     ...INITIAL_MOBILE_VOICE_SNAPSHOT,
@@ -174,12 +229,17 @@ export async function answerMobileIncomingCall(
   rpcClient: MobileRpcClientLike,
   callId: string
 ): Promise<void> {
-  const raw = await butlerVoiceAnswerIncoming.run(rpcClient, { callId }).catch(() => null)
+  // Immediately inform native TelecomCallBridge to cancel the 25s ring timeout & incoming notification.
+  OrcaVoiceCall?.answerCall(callId)
+  const raw = await runButlerVoiceOp(butlerVoiceAnswerIncoming, rpcClient, { callId }).catch(
+    () => null
+  )
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RPC butlerVoice.answerIncomingCall returns ButlerVoiceIncomingCallEvent | null.
   const call = (raw as ButlerVoiceIncomingCallEvent | null) ?? getMobileVoiceSnapshot().incomingCall
   emitMobileVoiceSnapshot({ incomingCall: null, missedCallCard: null })
   if (call) {
-    await startMobileButlerVoiceCall(rpcClient, call.target, call.greeting)
+    // Reuse switchboard/Telecom callId so hangup calls OrcaVoiceCall.endCall(callId) with exact match.
+    await startMobileButlerVoiceCall(rpcClient, call.target, call.greeting, call.callId)
   }
 }
 
@@ -189,7 +249,7 @@ export async function declineMobileIncomingCall(
 ): Promise<void> {
   OrcaVoiceCall?.declineCall(callId)
   emitMobileVoiceSnapshot({ incomingCall: null })
-  await butlerVoiceDeclineIncoming.run(rpcClient, { callId }).catch(() => undefined)
+  await runButlerVoiceOp(butlerVoiceDeclineIncoming, rpcClient, { callId }).catch(() => undefined)
 }
 
 export async function claimMobileButlerVoiceHandoff(
@@ -201,9 +261,10 @@ export async function claimMobileButlerVoiceHandoff(
   if (activeMobileCall) {
     await hangUpMobileButlerVoiceCall()
   }
-  const raw = await butlerVoiceClaimHandoff
-    .run(rpcClient, { handoffId: handoff.handoffId, claimedBy: 'mobile' })
-    .catch(() => null)
+  const raw = await runButlerVoiceOp(butlerVoiceClaimHandoff, rpcClient, {
+    handoffId: handoff.handoffId,
+    claimedBy: 'mobile'
+  }).catch(() => null)
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RPC butlerVoice.claimHandoff returns ButlerVoiceHandoffPayload | null.
   const claimed = raw as ButlerVoiceHandoffPayload | null
   if (!claimed) {
@@ -227,6 +288,7 @@ export async function claimMobileButlerVoiceHandoff(
     rpcClient,
     target: claimed.target,
     resumeSessionId: claimed.voiceSessionId,
+    fallbackTurns: claimed.turns,
     getActiveCall: () => activeMobileCall,
     setActiveCall: (next) => {
       activeMobileCall = next
@@ -252,19 +314,18 @@ export async function handoffMobileCallToDesktop(): Promise<void> {
   active.unsubscribeEvents?.()
   active.wsClient.suspendForHandoff()
   active.audio.stop()
+  OrcaVoiceCall?.endCall(active.callId)
   OrcaVoiceCall?.setCallAudioActive(false)
 
-  await butlerVoiceInitiateHandoff
-    .run(active.rpcClient, {
-      voiceSessionId,
-      callId: active.callId,
-      direction: 'mobile-to-desktop',
-      target: active.target,
-      turns: current.turns,
-      toolRecords: current.toolRecords,
-      companionCards: current.companionCards
-    })
-    .catch(() => undefined)
+  await runButlerVoiceOp(butlerVoiceInitiateHandoff, active.rpcClient, {
+    voiceSessionId,
+    callId: active.callId,
+    direction: 'mobile-to-desktop',
+    target: active.target,
+    turns: current.turns,
+    toolRecords: current.toolRecords,
+    companionCards: current.companionCards
+  }).catch(() => undefined)
   emitMobileVoiceSnapshot({
     ...INITIAL_MOBILE_VOICE_SNAPSHOT,
     handsFree: handsFreeStandby.getState()
@@ -280,7 +341,7 @@ export async function executeMobileButlerVoiceCardAction(
   }
   active.hangupController.noteUserActivity()
   try {
-    const raw = await butlerVoiceToolExecute.run(active.rpcClient, {
+    const raw = await runButlerVoiceOp(butlerVoiceToolExecute, active.rpcClient, {
       callId: active.callId,
       voiceSessionId: active.wsClient.sessionId,
       toolCallId: `mcard_${Date.now().toString(36)}`,
@@ -333,7 +394,7 @@ export async function hangUpMobileButlerVoiceCall(): Promise<void> {
 
   const current = getMobileVoiceSnapshot()
   try {
-    const raw = await butlerVoiceCallFinish.run(active.rpcClient, {
+    const raw = await runButlerVoiceOp(butlerVoiceCallFinish, active.rpcClient, {
       callId: active.callId,
       startedAt: active.startedAt,
       endedAt: Date.now(),
@@ -400,9 +461,15 @@ export function dismissMobileMissedCallCard(): void {
   emitMobileVoiceSnapshot({ missedCallCard: null })
 }
 
-export function startTimedHandsFreeStandby(minutes: HandsFreeDurationMinutes): void {
+export async function startTimedHandsFreeStandby(minutes: HandsFreeDurationMinutes): Promise<void> {
   bindNativeCallListeners()
   handsFreeStandby.start(minutes)
+  try {
+    await standbyAudioRunner?.start()
+  } catch (error) {
+    handsFreeStandby.stop('manual')
+    emitMobileVoiceSnapshot({ errorMessage: errorMessage(error) })
+  }
 }
 
 export function stopTimedHandsFreeStandby(): void {

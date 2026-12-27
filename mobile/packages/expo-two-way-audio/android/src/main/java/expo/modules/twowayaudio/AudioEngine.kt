@@ -31,6 +31,7 @@ class AudioEngine (context: Context) {
     private val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
 
     private lateinit var audioRecord: AudioRecord
+    @Volatile
     private var audioTrack: AudioTrack? = null
     private lateinit var audioManager: AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -40,12 +41,25 @@ class AudioEngine (context: Context) {
     private var noiseSuppressor: NoiseSuppressor? = null
     private val executorServiceMicrophone = Executors.newFixedThreadPool(1)
     private val executorServicePlayback = Executors.newSingleThreadExecutor()
-    private val playbackLock = Any()
+    private val trackLifecycleLock = Any()
     @Volatile
     private var playbackGeneration = 0L
     @Volatile
-    var playedSamples = 0L
-        private set
+    private var playbackHeadBase = 0L
+    @Volatile
+    private var writtenSamples = 0L
+    val playedSamples: Long
+        get() {
+            val track = audioTrack
+            if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
+                val head = track.playbackHeadPosition.toLong() and 0xffffffffL
+                val delta = head - playbackHeadBase
+                if (delta >= 0L) {
+                    return delta
+                }
+            }
+            return writtenSamples
+        }
     @Volatile
     var allowBackgroundCall = false
         private set
@@ -112,41 +126,61 @@ class AudioEngine (context: Context) {
 
     @RequiresApi(Build.VERSION_CODES.M)
     private fun updateAudioRouting() {
-        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        var isExternalDeviceConnected = false
-        var selectedDevice: AudioDeviceInfo? = null
-
-        for (device in devices) {
-            if (device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                speakerDevice = device
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // API 31+: NEVER pass TYPE_BLUETOOTH_A2DP to setCommunicationDevice (throws IAE and bounces to speaker!).
+            val commDevices = audioManager.availableCommunicationDevices
+            speakerDevice = commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            val preferredHeadset =
+                commDevices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                } ?: commDevices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                }
+            val selected = preferredHeadset ?: if (allowBackgroundCall) null else speakerDevice
+            if (selected != null) {
+                try {
+                    audioManager.setCommunicationDevice(selected)
+                } catch (e: Exception) {
+                    Log.w("AudioEngine", "Error setting communication device: ${e.message}")
+                    if (!allowBackgroundCall) {
+                        speakerDevice?.let {
+                            try {
+                                audioManager.setCommunicationDevice(it)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
             }
-            if (device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
-                isExternalDeviceConnected = true
-                selectedDevice = device
-                break
-            } else if (device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                selectedDevice = device
-            }
+            return
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val hasBluetoothSco = devices.any {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+        }
+        val hasWiredHeadset = devices.any {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+        @Suppress("DEPRECATION")
+        if (hasBluetoothSco) {
             try {
-                selectedDevice?.let {
-                    audioManager.setCommunicationDevice(it)
-                }
-            }catch (e:Exception){
-                Log.e("AudioEngine", "Error setting communication device. Using speaker")
-                speakerDevice?.let {
-                    audioManager.setCommunicationDevice(it)
-                }
+                audioManager.startBluetoothSco()
+                audioManager.isBluetoothScoOn = true
+                audioManager.isSpeakerphoneOn = false
+            } catch (e: Exception) {
+                Log.w("AudioEngine", "startBluetoothSco failed: ${e.message}")
             }
-
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = !isExternalDeviceConnected
+        } else if (hasWiredHeadset) {
+            audioManager.isSpeakerphoneOn = false
+        } else if (!allowBackgroundCall) {
+            audioManager.isSpeakerphoneOn = true
         }
     }
 
@@ -380,38 +414,56 @@ class AudioEngine (context: Context) {
             if (generation != playbackGeneration) {
                 return@execute
             }
-            synchronized(playbackLock) {
-                if (generation != playbackGeneration) {
-                    return@synchronized
-                }
-                try {
-                    val track = ensureAudioTrackLocked()
-                    val written = track.write(copy, 0, copy.size, AudioTrack.WRITE_BLOCKING)
-                    if (written > 0) {
-                        playedSamples += (written / 2).toLong()
+            try {
+                val track = synchronized(trackLifecycleLock) {
+                    if (generation != playbackGeneration) {
+                        return@execute
                     }
-                } catch (e: Exception) {
-                    Log.e("AudioEngine", "Error writing 24kHz PCM playback chunk", e)
+                    ensureAudioTrackLocked()
                 }
+                // Non-blocking sliced write so flushPlayback() from the main thread never deadlocks.
+                var offset = 0
+                while (offset < copy.size && generation == playbackGeneration) {
+                    val written = track.write(
+                        copy,
+                        offset,
+                        copy.size - offset,
+                        AudioTrack.WRITE_NON_BLOCKING
+                    )
+                    if (written > 0) {
+                        offset += written
+                        writtenSamples += (written / 2).toLong()
+                    } else if (written == 0) {
+                        try {
+                            Thread.sleep(2)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    } else {
+                        break
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("AudioEngine", "Error writing 24kHz PCM playback chunk", e)
             }
         }
     }
 
     fun flushPlayback() {
         playbackGeneration += 1L
-        synchronized(playbackLock) {
-            playedSamples = 0L
-            audioTrack?.let { track ->
-                try {
-                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                        track.pause()
-                    }
-                    track.flush()
-                    track.play()
-                } catch (e: Exception) {
-                    Log.w("AudioEngine", "Error flushing AudioTrack playback", e)
+        writtenSamples = 0L
+        val track = audioTrack ?: return
+        try {
+            if (track.state == AudioTrack.STATE_INITIALIZED) {
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    track.pause()
                 }
+                track.flush()
+                playbackHeadBase = track.playbackHeadPosition.toLong() and 0xffffffffL
+                track.play()
             }
+        } catch (e: Exception) {
+            Log.w("AudioEngine", "Error flushing AudioTrack playback", e)
         }
     }
 
@@ -424,8 +476,9 @@ class AudioEngine (context: Context) {
         allowBackgroundCall = false
         stopRecording()
         playbackGeneration += 1L
-        synchronized(playbackLock) {
-            playedSamples = 0L
+        writtenSamples = 0L
+        playbackHeadBase = 0L
+        synchronized(trackLifecycleLock) {
             audioTrack?.let { track ->
                 try {
                     track.pause()
@@ -449,6 +502,13 @@ class AudioEngine (context: Context) {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             audioManager.clearCommunicationDevice()
+        } else {
+            @Suppress("DEPRECATION")
+            try {
+                audioManager.stopBluetoothSco()
+                audioManager.isBluetoothScoOn = false
+            } catch (_: Exception) {
+            }
         }
         abandonAudioFocus()
         executorServiceMicrophone.shutdownNow()

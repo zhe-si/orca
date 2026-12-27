@@ -6,6 +6,7 @@ import {
   ButlerVoiceWsClient,
   CallHangupController,
   IdleSpeechGate,
+  normalizeOpeningContextPairs,
   PlaybackPositionTracker,
   VOICE_DIALOGUE_MODEL_ID,
   VOICE_OUTPUT_SAMPLE_RATE,
@@ -73,6 +74,7 @@ export async function connectDesktopVoiceSession(params: {
   runtimeTarget: RuntimeClientTarget
   target: ButlerVoiceSessionTarget
   resumeSessionId?: string
+  fallbackTurns?: readonly ButlerVoiceTranscriptTurn[]
   getLiveCall: () => DesktopLiveCallRuntime | null
   setLiveCall: (next: DesktopLiveCallRuntime) => void
   setPhase: (phase: ButlerVoiceCallPhase) => void
@@ -111,13 +113,6 @@ export async function connectDesktopVoiceSession(params: {
       runtimeTarget,
       'butlerVoice.getClientSessionAuth'
     )
-    const brief = resumeSessionId
-      ? null
-      : await callRuntimeRpc<ButlerVoiceSessionBrief>(
-          runtimeTarget,
-          'butlerVoice.buildSessionBrief',
-          { target }
-        )
 
     let wsClient: ButlerVoiceWsClient
     const speechGate = new IdleSpeechGate({
@@ -157,26 +152,56 @@ export async function connectDesktopVoiceSession(params: {
       })
     )
 
-    const sessionId = resumeSessionId
-      ? (
+    const connectFresh = async (
+      handoffTurns?: readonly ButlerVoiceTranscriptTurn[]
+    ): Promise<string> => {
+      const brief = await callRuntimeRpc<ButlerVoiceSessionBrief>(
+        runtimeTarget,
+        'butlerVoice.buildSessionBrief',
+        { target }
+      )
+      const carriedContext =
+        handoffTurns && handoffTurns.length > 0
+          ? normalizeOpeningContextPairs(
+              handoffTurns.map((turn) => ({
+                role: turn.role,
+                text: turn.role === 'assistant' && turn.playedText ? turn.playedText : turn.text
+              }))
+            )
+          : brief.openingContext
+      const connected = await wsClient.connect({
+        gatewayUrl: auth.gatewayUrl,
+        apiKey: auth.apiKey,
+        model: VOICE_DIALOGUE_MODEL_ID,
+        instructions: brief.systemPrompt,
+        context: carriedContext.length > 0 ? carriedContext : brief.openingContext,
+        greeting:
+          handoffTurns && handoffTurns.length > 0
+            ? '老板，电脑这边已经接上刚才的通话了，咱们继续。'
+            : brief.greeting,
+        tools: BUTLER_VOICE_TOOLS,
+        options: { voice: auth.voice }
+      })
+      return connected.sessionId
+    }
+
+    let sessionId: string
+    if (resumeSessionId) {
+      try {
+        sessionId = (
           await wsClient.resume({
             gatewayUrl: auth.gatewayUrl,
             apiKey: auth.apiKey,
             sessionId: resumeSessionId
           })
         ).sessionId
-      : (
-          await wsClient.connect({
-            gatewayUrl: auth.gatewayUrl,
-            apiKey: auth.apiKey,
-            model: VOICE_DIALOGUE_MODEL_ID,
-            instructions: brief!.systemPrompt,
-            context: brief!.openingContext,
-            greeting: brief!.greeting,
-            tools: BUTLER_VOICE_TOOLS,
-            options: { voice: auth.voice }
-          })
-        ).sessionId
+      } catch {
+        // Graceful handoff fallback when 30s resume window expired or gateway restarted.
+        sessionId = await connectFresh(params.fallbackTurns)
+      }
+    } else {
+      sessionId = await connectFresh()
+    }
 
     const unsubscribeEvents = await subscribeDesktopVoiceEvents(
       runtimeTarget,

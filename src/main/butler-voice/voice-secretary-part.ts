@@ -10,6 +10,7 @@ import type {
   ButlerVoiceRuntimeEvent,
   ButlerVoiceSessionBrief,
   ButlerVoiceSessionTarget,
+  ButlerVoiceSignalingCredentials,
   ButlerVoiceSwitchboardConfig,
   ButlerVoiceToolExecuteResult,
   ButlerVoiceToolExecutionRecord,
@@ -25,6 +26,7 @@ import {
 } from './gateway-config-store'
 import { VoiceHandoffRegistry, type HandoffInitiateInput } from './handoff-registry'
 import type { ButlerVoiceRuntimeHost } from './runtime-host-contract'
+import { ButlerVoiceSignalingServer } from './signaling-server'
 import { ButlerVoiceSwitchboard, type SwitchboardNotificationInput } from './switchboard'
 import { executeButlerVoiceTool } from './tool-router'
 
@@ -48,6 +50,7 @@ export class VoiceSecretaryPart {
   private readonly eventListeners = new Set<EventListener>()
   private readonly switchboard: ButlerVoiceSwitchboard
   private readonly handoffs = new VoiceHandoffRegistry()
+  private signalingServer: ButlerVoiceSignalingServer | null = null
 
   constructor(private readonly host: ButlerVoiceRuntimeHost) {
     this.switchboard = new ButlerVoiceSwitchboard({
@@ -60,6 +63,24 @@ export class VoiceSecretaryPart {
         return null
       }
     })
+    // Eagerly restore persisted snooze callbacks & subscribed tasks on runtime startup.
+    void this.switchboard.ensureLoaded().catch(() => undefined)
+  }
+
+  dispose(): void {
+    this.switchboard.dispose()
+    this.handoffs.dispose()
+    this.signalingServer?.dispose()
+    this.signalingServer = null
+    this.activeCalls.clear()
+    this.eventListeners.clear()
+  }
+
+  async getSignalingCredentials(): Promise<ButlerVoiceSignalingCredentials> {
+    if (!this.signalingServer) {
+      this.signalingServer = new ButlerVoiceSignalingServer()
+    }
+    return this.signalingServer.getCredentials()
   }
 
   onMobileNotification(event: SwitchboardNotificationInput): void {
@@ -189,11 +210,13 @@ export class VoiceSecretaryPart {
   }): Promise<ButlerVoiceToolExecuteResult> {
     const registered = this.activeCalls.get(params.callId)
     const voiceSessionId = params.voiceSessionId || registered?.voiceSessionId
+    // Prefer server-authoritative registered target so a call cannot drift across sessions mid-call.
+    const authoritativeTarget = registered?.target ?? params.target
     return executeButlerVoiceTool(params.toolCallId, params.name, params.argumentsJson, {
       host: this.host,
       callId: params.callId,
       voiceSessionId,
-      target: params.target,
+      target: authoritativeTarget,
       emitEvent: (event) => this.emitEvent(event),
       scheduleCallback: (input) => this.switchboard.scheduleCallback(input),
       subscribeTaskCall: (input) => this.switchboard.subscribeTaskCall(input)
@@ -208,8 +231,13 @@ export class VoiceSecretaryPart {
     turns: readonly ButlerVoiceTranscriptTurn[]
     toolRecords: readonly ButlerVoiceToolExecutionRecord[]
   }): Promise<ButlerVoiceCallSummaryResult> {
+    const registered = this.activeCalls.get(params.callId)
+    const authoritativeTarget = registered?.target ?? params.target
     this.activeCalls.delete(params.callId)
-    const summary = await finishButlerVoiceCall(this.host, params)
+    const summary = await finishButlerVoiceCall(this.host, {
+      ...params,
+      target: authoritativeTarget
+    })
     this.emitEvent({
       type: 'call-summary-delivered',
       callId: params.callId,
@@ -226,6 +254,7 @@ export class VoiceSecretaryPart {
   }
 
   private emitEvent(event: ButlerVoiceRuntimeEvent): void {
+    this.signalingServer?.broadcast(event)
     for (const listener of this.eventListeners) {
       try {
         listener(event)

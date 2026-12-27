@@ -1,6 +1,6 @@
 export const DEFAULT_SILENCE_TIMEOUT_MS = 90_000
 export const DEFAULT_SILENCE_CONFIRM_MS = 15_000
-export const DEFAULT_END_DRAIN_FALLBACK_MS = 3_500
+export const DEFAULT_END_DRAIN_FALLBACK_MS = 5_000
 export const SILENCE_CHECK_PROMPT = '老板还在吗？没事我先挂了。'
 
 const LOCAL_END_PHRASE_PATTERNS: readonly RegExp[] = [
@@ -54,6 +54,7 @@ export class CallHangupController {
   private confirmTimer: ReturnType<typeof setTimeout> | null = null
   private drainTimer: ReturnType<typeof setTimeout> | null = null
   private pendingDrainEnd = false
+  private farewellResponseStarted = false
   private awaitingSilenceConfirm = false
   private disposed = false
 
@@ -84,7 +85,14 @@ export class CallHangupController {
   }
 
   noteAssistantActivity(): void {
-    if (this.disposed || this.awaitingSilenceConfirm) {
+    if (this.disposed) {
+      return
+    }
+    if (this.pendingDrainEnd) {
+      this.farewellResponseStarted = true
+      return
+    }
+    if (this.awaitingSilenceConfirm) {
       return
     }
     this.armSilenceWatchdog()
@@ -103,12 +111,17 @@ export class CallHangupController {
     return false
   }
 
-  /** Arms path 1: wait for assistant farewell playback to drain, with bounded fallback timer. */
-  requestEndAfterDrain(): void {
+  /**
+   * Arms path 1: waits for the assistant's farewell playback to start and drain
+   * (preventing a stale drain from an earlier turn from cutting off the goodbye),
+   * with a bounded fallback timer in case the model ends silently.
+   */
+  requestEndAfterDrain(options?: { farewellAlreadyStarted?: boolean }): void {
     if (this.disposed || this.pendingDrainEnd) {
       return
     }
     this.pendingDrainEnd = true
+    this.farewellResponseStarted = options?.farewellAlreadyStarted ?? false
     this.clearSilenceTimers()
     this.drainTimer = this.schedule(() => {
       this.drainTimer = null
@@ -120,7 +133,7 @@ export class CallHangupController {
 
   /** Called when audio playback buffer finishes draining. */
   onAudioDrained(): void {
-    if (this.disposed || !this.pendingDrainEnd) {
+    if (this.disposed || !this.pendingDrainEnd || !this.farewellResponseStarted) {
       return
     }
     this.triggerHangup('semantic_tool')

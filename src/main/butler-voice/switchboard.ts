@@ -87,6 +87,7 @@ export class ButlerVoiceSwitchboard {
   }
   private loaded = false
   private desktopAway = false
+  private desktopAwayQualified = false
   private desktopAwaySince: number | null = null
   private pendingAgenda: ButlerVoiceSwitchboardAgendaItem[] = []
   private aggregationTimer: ReturnType<typeof setTimeout> | null = null
@@ -132,10 +133,11 @@ export class ButlerVoiceSwitchboard {
     return { ...this.state.config }
   }
 
-  /** Tracks desktop presence transitions so P0 calls only fire after away >= awayMinMs. */
-  reportDesktopAway(away: boolean, timestamp = this.now()): void {
+  /** Tracks desktop presence transitions so P0 calls only fire when away >= awayMinMs or pre-qualified by host. */
+  reportDesktopAway(away: boolean, timestamp = this.now(), qualified = false): void {
     if (!away) {
       this.desktopAway = false
+      this.desktopAwayQualified = false
       this.desktopAwaySince = null
       return
     }
@@ -143,10 +145,26 @@ export class ButlerVoiceSwitchboard {
       this.desktopAway = true
       this.desktopAwaySince = timestamp
     }
+    if (qualified) {
+      this.desktopAwayQualified = true
+    }
   }
 
   isDesktopAwayEligible(nowMs = this.now()): boolean {
-    if (!this.desktopAway || this.desktopAwaySince === null) {
+    const liveAway = this.host.isDesktopAway?.()
+    if (liveAway === false) {
+      return false
+    }
+    if (liveAway === true) {
+      return true
+    }
+    if (!this.desktopAway) {
+      return false
+    }
+    if (this.desktopAwayQualified) {
+      return true
+    }
+    if (this.desktopAwaySince === null) {
       return false
     }
     return nowMs - this.desktopAwaySince >= this.state.config.awayMinMs
@@ -161,7 +179,15 @@ export class ButlerVoiceSwitchboard {
     }
     const nowMs = event.emittedAt ?? this.now()
     if (typeof event.desktopAway === 'boolean') {
-      this.reportDesktopAway(event.desktopAway, nowMs)
+      // Orca's notification controller sets desktopAway=true only when already idle >= 180s or locked,
+      // unless a prior un-qualified local timer is still counting toward awayMinMs.
+      const priorLocalTimerPending =
+        event.desktopAway &&
+        this.desktopAway &&
+        !this.desktopAwayQualified &&
+        this.desktopAwaySince !== null &&
+        nowMs - this.desktopAwaySince < this.state.config.awayMinMs
+      this.reportDesktopAway(event.desktopAway, nowMs, event.desktopAway && !priorLocalTimerPending)
     }
     if (!this.state.config.enabled) {
       return 'ignored'

@@ -11,13 +11,11 @@ import type {
   IdleSpeechGate,
   PlaybackPositionTracker
 } from '../../../src/packages/butler-voice/src'
+import type { RpcClient } from '../transport/rpc/rpc-client-contract'
 import type { MobileVoiceAudioBridge } from './mobile-voice-audio-bridge'
-import { butlerVoiceToolExecute } from './mobile-butler-voice-operations'
+import { butlerVoiceToolExecute, runButlerVoiceOp } from './mobile-butler-voice-operations'
 
-export type MobileRpcClientLike = {
-  sendRequest: (method: string, params?: unknown) => Promise<unknown>
-  subscribe: (method: string, params: unknown, onEvent: (event: unknown) => void) => () => void
-}
+export type MobileRpcClientLike = Pick<RpcClient, 'sendRequest' | 'subscribe'>
 
 export type MobileLiveCallRef = {
   callId: string
@@ -86,6 +84,9 @@ export function createMobileVoiceWsHandlers(deps: {
         deps.hangupController.checkUserUtterance(clean)
       }
     },
+    onTranscriptFailed: () => {
+      deps.speechGate.noteUserSpeechFailed()
+    },
     onResponseCreated: (responseId) => {
       const active = isCurrent()
       if (!active) {
@@ -139,10 +140,15 @@ export function createMobileVoiceWsHandlers(deps: {
         })
       }
       active.activeResponseText = ''
+      setTimeout(() => {
+        if (isCurrent()) {
+          deps.hangupController.onAudioDrained()
+        }
+      }, 350)
     },
     onResponseCanceled: (responseId) => {
       const active = isCurrent()
-      if (!active) {
+      if (!active || !responseId) {
         return
       }
       const frozen = deps.tracker.cancelResponse(responseId, deps.audio.playedSamples())
@@ -170,16 +176,15 @@ export function createMobileVoiceWsHandlers(deps: {
         return
       }
       const wsClient = deps.getWsClient()
-      void butlerVoiceToolExecute
-        .run(deps.rpcClient, {
-          callId: deps.callId,
-          voiceSessionId: wsClient.sessionId,
-          toolCallId: call.callId,
-          name: call.name,
-          argumentsJson: call.arguments,
-          target: deps.target
-        })
-        .then((raw) => {
+      void runButlerVoiceOp(butlerVoiceToolExecute, deps.rpcClient, {
+        callId: deps.callId,
+        voiceSessionId: wsClient.sessionId,
+        toolCallId: call.callId,
+        name: call.name,
+        argumentsJson: call.arguments,
+        target: deps.target
+      })
+        .then((raw: unknown) => {
           // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RPC butlerVoice.executeTool returns ButlerVoiceToolExecuteResult.
           const result = raw as ButlerVoiceToolExecuteResult
           const nextCards = result.companionCard
@@ -194,7 +199,9 @@ export function createMobileVoiceWsHandlers(deps: {
           })
           wsClient.sendToolResult(call.callId, result.output)
           if (result.shouldEndCall) {
-            deps.hangupController.requestEndAfterDrain()
+            deps.hangupController.requestEndAfterDrain({
+              farewellAlreadyStarted: (isCurrent()?.activeResponseText.length ?? 0) > 0
+            })
           }
         })
         .catch((error: unknown) => {

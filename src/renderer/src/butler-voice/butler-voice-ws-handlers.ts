@@ -79,6 +79,9 @@ export function createDesktopVoiceWsHandlers(
         deps.hangupController.checkUserUtterance(clean)
       }
     },
+    onTranscriptFailed: () => {
+      deps.speechGate.noteUserSpeechFailed()
+    },
     onResponseCreated: (responseId) => {
       const active = isCurrent()
       if (!active) {
@@ -139,7 +142,7 @@ export function createDesktopVoiceWsHandlers(
     },
     onResponseCanceled: (responseId) => {
       const active = isCurrent()
-      if (!active) {
+      if (!active || !responseId) {
         return
       }
       const frozen = deps.tracker.cancelResponse(responseId, deps.audio.playedSamples)
@@ -184,7 +187,9 @@ export function createDesktopVoiceWsHandlers(
           const current = isCurrent()
           if (result.shouldEndCall && current) {
             current.pendingEndAfterDrain = true
-            deps.hangupController.requestEndAfterDrain()
+            deps.hangupController.requestEndAfterDrain({
+              farewellAlreadyStarted: current.activeResponseId !== null
+            })
           }
         })
         .catch((error: unknown) => {

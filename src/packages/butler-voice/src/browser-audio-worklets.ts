@@ -182,6 +182,7 @@ export class BrowserVoiceAudioPipeline {
   private outputCtx: AudioContext | null = null
   private stream: MediaStream | null = null
   private recorderNode: AudioWorkletNode | null = null
+  private recorderSink: GainNode | null = null
   private playerNode: AudioWorkletNode | null = null
   private recorderUrl: string | null = null
   private playerUrl: string | null = null
@@ -201,59 +202,69 @@ export class BrowserVoiceAudioPipeline {
     if (typeof AudioContext === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       throw new Error('Browser audio capture or playback is unavailable')
     }
-    const outputCtx = new AudioContext({ sampleRate: VOICE_OUTPUT_SAMPLE_RATE })
-    this.outputCtx = outputCtx
-    const playerBlob = new Blob([PLAYER_WORKLET_SOURCE], { type: 'application/javascript' })
-    this.playerUrl = URL.createObjectURL(playerBlob)
-    await outputCtx.audioWorklet.addModule(this.playerUrl)
-    const playerNode = new AudioWorkletNode(outputCtx, PLAYER_PROCESSOR)
-    playerNode.connect(outputCtx.destination)
-    playerNode.port.onmessage = (
-      ev: MessageEvent<{ type?: string; epoch?: number; framesRead?: number }>
-    ) => {
-      const msg = ev.data
-      if (!msg || msg.epoch !== this.epoch) {
-        return
+    try {
+      const outputCtx = new AudioContext({ sampleRate: VOICE_OUTPUT_SAMPLE_RATE })
+      this.outputCtx = outputCtx
+      const playerBlob = new Blob([PLAYER_WORKLET_SOURCE], { type: 'application/javascript' })
+      this.playerUrl = URL.createObjectURL(playerBlob)
+      await outputCtx.audioWorklet.addModule(this.playerUrl)
+      const playerNode = new AudioWorkletNode(outputCtx, PLAYER_PROCESSOR)
+      playerNode.connect(outputCtx.destination)
+      playerNode.port.onmessage = (
+        ev: MessageEvent<{ type?: string; epoch?: number; framesRead?: number }>
+      ) => {
+        const msg = ev.data
+        if (!msg || msg.epoch !== this.epoch) {
+          return
+        }
+        if (msg.type === 'time' && typeof msg.framesRead === 'number') {
+          this._playedSamples = msg.framesRead
+          callbacks.onPlayedSamples(msg.framesRead)
+        } else if (msg.type === 'drain') {
+          callbacks.onDrained()
+        }
       }
-      if (msg.type === 'time' && typeof msg.framesRead === 'number') {
-        this._playedSamples = msg.framesRead
-        callbacks.onPlayedSamples(msg.framesRead)
-      } else if (msg.type === 'drain') {
-        callbacks.onDrained()
+      this.playerNode = playerNode
+      if (outputCtx.state === 'suspended') {
+        await outputCtx.resume()
       }
-    }
-    this.playerNode = playerNode
-    if (outputCtx.state === 'suspended') {
-      await outputCtx.resume()
-    }
 
-    const audioConstraint: MediaTrackConstraints = {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-      ...(options?.inputDeviceId ? { deviceId: { exact: options.inputDeviceId } } : {})
-    }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint })
-    this.stream = stream
-
-    const inputCtx = new AudioContext({ sampleRate: VOICE_INPUT_SAMPLE_RATE })
-    this.inputCtx = inputCtx
-    const recorderBlob = new Blob([RECORDER_WORKLET_SOURCE], { type: 'application/javascript' })
-    this.recorderUrl = URL.createObjectURL(recorderBlob)
-    await inputCtx.audioWorklet.addModule(this.recorderUrl)
-    const recorderNode = new AudioWorkletNode(inputCtx, RECORDER_PROCESSOR)
-    recorderNode.port.onmessage = (ev: MessageEvent<{ type?: string; data?: Uint8Array }>) => {
-      if (ev.data?.type === 'data' && ev.data.data instanceof Uint8Array) {
-        callbacks.onMicChunk(ev.data.data)
+      const audioConstraint: MediaTrackConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        ...(options?.inputDeviceId ? { deviceId: { exact: options.inputDeviceId } } : {})
       }
-    }
-    const source = inputCtx.createMediaStreamSource(stream)
-    source.connect(recorderNode)
-    recorderNode.port.postMessage({ type: 'config', chunkFrameCount: 320 })
-    recorderNode.port.postMessage({ type: 'start' })
-    this.recorderNode = recorderNode
-    if (inputCtx.state === 'suspended') {
-      await inputCtx.resume()
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint })
+      this.stream = stream
+
+      const inputCtx = new AudioContext({ sampleRate: VOICE_INPUT_SAMPLE_RATE })
+      this.inputCtx = inputCtx
+      const recorderBlob = new Blob([RECORDER_WORKLET_SOURCE], { type: 'application/javascript' })
+      this.recorderUrl = URL.createObjectURL(recorderBlob)
+      await inputCtx.audioWorklet.addModule(this.recorderUrl)
+      const recorderNode = new AudioWorkletNode(inputCtx, RECORDER_PROCESSOR)
+      recorderNode.port.onmessage = (ev: MessageEvent<{ type?: string; data?: Uint8Array }>) => {
+        if (ev.data?.type === 'data' && ev.data.data instanceof Uint8Array) {
+          callbacks.onMicChunk(ev.data.data)
+        }
+      }
+      const source = inputCtx.createMediaStreamSource(stream)
+      const silentSink = inputCtx.createGain()
+      silentSink.gain.value = 0
+      source.connect(recorderNode)
+      recorderNode.connect(silentSink)
+      silentSink.connect(inputCtx.destination)
+      recorderNode.port.postMessage({ type: 'config', chunkFrameCount: 320 })
+      recorderNode.port.postMessage({ type: 'start' })
+      this.recorderNode = recorderNode
+      this.recorderSink = silentSink
+      if (inputCtx.state === 'suspended') {
+        await inputCtx.resume()
+      }
+    } catch (error) {
+      await this.stop().catch(() => undefined)
+      throw error
     }
   }
 
@@ -305,6 +316,8 @@ export class BrowserVoiceAudioPipeline {
     this.recorderNode?.port.postMessage({ type: 'stop' })
     this.recorderNode?.disconnect()
     this.recorderNode = null
+    this.recorderSink?.disconnect()
+    this.recorderSink = null
     this.playerNode?.port.postMessage({ type: 'destroy' })
     this.playerNode?.disconnect()
     this.playerNode = null

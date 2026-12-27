@@ -113,6 +113,7 @@ export const ButlerVoiceSaveSwitchboardConfigParams = lazyZodSchema(() =>
       aggregationWindowMs: z.number().finite().min(0).max(120_000).optional(),
       ringTimeoutMs: z.number().finite().min(1_000).max(120_000).optional(),
       dndStartHour: z.number().int().min(0).max(23).optional(),
+      dndStartMinute: z.number().int().min(0).max(59).optional(),
       dndEndHour: z.number().int().min(0).max(23).optional(),
       dndEndMinute: z.number().int().min(0).max(59).optional(),
       silenceTimeoutMs: z.number().finite().min(0).max(600_000).optional(),

@@ -34,7 +34,7 @@ export function MobileButlerVoiceDrawer({
         <Pressable
           accessibilityRole="button"
           style={styles.chipSecondary}
-          onPress={() => startTimedHandsFreeStandby(30)}
+          onPress={() => void startTimedHandsFreeStandby(30)}
         >
           <Headphones size={12} color={colors.textPrimary} />
           <Text style={styles.chipSecondaryText}>
@@ -44,7 +44,7 @@ export function MobileButlerVoiceDrawer({
         <Pressable
           accessibilityRole="button"
           style={styles.chipSecondary}
-          onPress={() => startTimedHandsFreeStandby(60)}
+          onPress={() => void startTimedHandsFreeStandby(60)}
         >
           <Headphones size={12} color={colors.textPrimary} />
           <Text style={styles.chipSecondaryText}>

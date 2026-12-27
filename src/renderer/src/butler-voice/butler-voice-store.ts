@@ -61,6 +61,9 @@ const INITIAL_STATE: ButlerVoiceCallStoreState = {
 export const useButlerVoiceCallStore = create<ButlerVoiceCallStoreState>(() => INITIAL_STATE)
 
 let liveCall: DesktopLiveCallRuntime | null = null
+let handoffSubscriberRefs = 0
+let handoffUnsubscribe: (() => void) | null = null
+let handoffSubEpoch = 0
 
 function nextCallId(): string {
   return `call_${createNonSecureContextUuid().slice(0, 12)}`
@@ -111,30 +114,44 @@ function notifySummaryOutcome(summary: ButlerVoiceCallSummaryResult): void {
   )
 }
 
-/** Subscribes desktop UI to mobile-to-desktop handoff offers even while idle. */
+/**
+ * Ref-counted singleton desktop handoff subscription so mounting multiple chat panes
+ * opens only one `butlerVoice.eventsSubscribe` stream and never duplicates banners.
+ */
 export function subscribeDesktopButlerVoiceHandoffs(
   runtimeTarget: RuntimeClientTarget
 ): () => void {
-  let disposed = false
-  let unsubscribe: (() => void) | null = null
-  void subscribeDesktopVoiceEvents(runtimeTarget, {}, (event) => {
-    if (event.type === 'handoff-offered' && event.handoff.direction === 'mobile-to-desktop') {
-      useButlerVoiceCallStore.setState({ pendingHandoff: event.handoff })
-    } else if (event.type === 'handoff-claimed') {
-      useButlerVoiceCallStore.setState((state) =>
-        state.pendingHandoff?.handoffId === event.handoffId ? { pendingHandoff: null } : state
-      )
-    }
-  }).then((unsub) => {
-    if (disposed) {
-      unsub?.()
-    } else {
-      unsubscribe = unsub
-    }
-  })
+  handoffSubscriberRefs += 1
+  if (handoffSubscriberRefs === 1) {
+    const epoch = ++handoffSubEpoch
+    void subscribeDesktopVoiceEvents(runtimeTarget, {}, (event) => {
+      if (event.type === 'handoff-offered' && event.handoff.direction === 'mobile-to-desktop') {
+        useButlerVoiceCallStore.setState({ pendingHandoff: event.handoff })
+      } else if (event.type === 'handoff-claimed') {
+        useButlerVoiceCallStore.setState((state) =>
+          state.pendingHandoff?.handoffId === event.handoffId ? { pendingHandoff: null } : state
+        )
+      }
+    }).then((unsub) => {
+      if (handoffSubscriberRefs === 0 || epoch !== handoffSubEpoch) {
+        unsub?.()
+      } else {
+        handoffUnsubscribe = unsub
+      }
+    })
+  }
+  let released = false
   return () => {
-    disposed = true
-    unsubscribe?.()
+    if (released) {
+      return
+    }
+    released = true
+    handoffSubscriberRefs = Math.max(0, handoffSubscriberRefs - 1)
+    if (handoffSubscriberRefs === 0) {
+      handoffSubEpoch += 1
+      handoffUnsubscribe?.()
+      handoffUnsubscribe = null
+    }
   }
 }
 
@@ -144,6 +161,7 @@ async function mountDesktopCall(params: {
   runtimeTarget: RuntimeClientTarget
   target: ButlerVoiceSessionTarget
   resumeSessionId?: string
+  fallbackTurns?: readonly ButlerVoiceTranscriptTurn[]
 }): Promise<void> {
   try {
     await connectDesktopVoiceSession({
@@ -277,7 +295,8 @@ export async function claimDesktopHandoff(
     startedAt: claimed.createdAt,
     runtimeTarget,
     target: claimed.target,
-    resumeSessionId: claimed.voiceSessionId
+    resumeSessionId: claimed.voiceSessionId,
+    fallbackTurns: claimed.turns
   })
 }
 
