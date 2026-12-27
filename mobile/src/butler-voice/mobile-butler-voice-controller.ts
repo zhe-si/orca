@@ -36,6 +36,7 @@ import { ensureAndroidVoiceCallPermissions } from './mobile-voice-permissions'
 export { useMobileButlerVoiceSnapshot }
 
 let activeMobileCall: ActiveMobileCall | null = null
+let answeringCallId: string | null = null
 let boundRpcClient: MobileRpcClientLike | null = null
 let nativeListenersBound = false
 let pendingDeepLinkCall = false
@@ -229,17 +230,28 @@ export async function answerMobileIncomingCall(
   rpcClient: MobileRpcClientLike,
   callId: string
 ): Promise<void> {
-  // Immediately inform native TelecomCallBridge to cancel the 25s ring timeout & incoming notification.
-  OrcaVoiceCall?.answerCall(callId)
-  const raw = await runButlerVoiceOp(butlerVoiceAnswerIncoming, rpcClient, { callId }).catch(
-    () => null
-  )
-  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RPC butlerVoice.answerIncomingCall returns ButlerVoiceIncomingCallEvent | null.
-  const call = (raw as ButlerVoiceIncomingCallEvent | null) ?? getMobileVoiceSnapshot().incomingCall
-  emitMobileVoiceSnapshot({ incomingCall: null, missedCallCard: null })
-  if (call) {
-    // Reuse switchboard/Telecom callId so hangup calls OrcaVoiceCall.endCall(callId) with exact match.
-    await startMobileButlerVoiceCall(rpcClient, call.target, call.greeting, call.callId)
+  if (answeringCallId === callId || activeMobileCall?.callId === callId) {
+    return
+  }
+  answeringCallId = callId
+  try {
+    // Immediately inform native TelecomCallBridge to cancel the 25s ring timeout & incoming notification.
+    OrcaVoiceCall?.answerCall(callId)
+    const raw = await runButlerVoiceOp(butlerVoiceAnswerIncoming, rpcClient, { callId }).catch(
+      () => null
+    )
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RPC butlerVoice.answerIncomingCall returns ButlerVoiceIncomingCallEvent | null.
+    const answered = raw as ButlerVoiceIncomingCallEvent | null
+    const call = answered ?? getMobileVoiceSnapshot().incomingCall
+    emitMobileVoiceSnapshot({ incomingCall: null, missedCallCard: null })
+    if (call) {
+      // Reuse switchboard/Telecom callId so hangup calls OrcaVoiceCall.endCall(callId) with exact match.
+      await startMobileButlerVoiceCall(rpcClient, call.target, call.greeting, call.callId)
+    }
+  } finally {
+    if (answeringCallId === callId) {
+      answeringCallId = null
+    }
   }
 }
 
