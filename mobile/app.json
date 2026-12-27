@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Orca",
+    "name": "Orca Butler",
     "slug": "orca-mobile",
     "version": "0.0.84",
     "orientation": "default",
@@ -91,9 +91,8 @@
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT"
       ],
-      "package": "dev.orca.app",
-      "versionCode": 48,
-      "googleServicesFile": "./google-services.json"
+      "package": "dev.orca.app.butler",
+      "versionCode": 48
     },
     "plugins": [
       "expo-router",
