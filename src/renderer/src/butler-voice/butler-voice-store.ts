@@ -5,25 +5,22 @@ import { createNonSecureContextUuid } from '#shared/identifiers/non-secure-conte
 import type { RuntimeClientTarget } from '#shared/remote-runtime/host-catalog/runtime-client-target'
 import { callRuntimeRpc } from '@/runtime/rpc/calls/runtime-rpc-call'
 import { translate } from '@/i18n/i18n'
-import {
-  BrowserVoiceAudioPipeline,
-  BUTLER_VOICE_TOOLS,
-  ButlerVoiceWsClient,
-  IdleSpeechGate,
-  PlaybackPositionTracker,
-  VOICE_DIALOGUE_MODEL_ID,
-  VOICE_OUTPUT_SAMPLE_RATE,
-  type ButlerVoiceCallPhase,
-  type ButlerVoiceCallSummaryResult,
-  type ButlerVoiceClientSessionAuth,
-  type ButlerVoiceCompanionCard,
-  type ButlerVoiceRuntimeEvent,
-  type ButlerVoiceSessionBrief,
-  type ButlerVoiceSessionTarget,
-  type ButlerVoiceToolExecutionRecord,
-  type ButlerVoiceTranscriptTurn
+import type {
+  ButlerVoiceCallPhase,
+  ButlerVoiceCallSummaryResult,
+  ButlerVoiceCardAction,
+  ButlerVoiceCompanionCard,
+  ButlerVoiceHandoffPayload,
+  ButlerVoiceSessionTarget,
+  ButlerVoiceToolExecuteResult,
+  ButlerVoiceToolExecutionRecord,
+  ButlerVoiceTranscriptTurn
 } from '../../../packages/butler-voice/src'
-import { createDesktopVoiceWsHandlers } from './butler-voice-ws-handlers'
+import {
+  connectDesktopVoiceSession,
+  subscribeDesktopVoiceEvents,
+  type DesktopLiveCallRuntime
+} from './butler-voice-session-mount'
 
 export type ButlerVoiceCallStoreState = {
   callId: string | null
@@ -38,6 +35,7 @@ export type ButlerVoiceCallStoreState = {
   toolRecords: ButlerVoiceToolExecutionRecord[]
   companionCards: ButlerVoiceCompanionCard[]
   pendingSpeechCount: number
+  pendingHandoff: ButlerVoiceHandoffPayload | null
   lastSummary: ButlerVoiceCallSummaryResult | null
   errorMessage: string | null
 }
@@ -55,29 +53,14 @@ const INITIAL_STATE: ButlerVoiceCallStoreState = {
   toolRecords: [],
   companionCards: [],
   pendingSpeechCount: 0,
+  pendingHandoff: null,
   lastSummary: null,
   errorMessage: null
 }
 
 export const useButlerVoiceCallStore = create<ButlerVoiceCallStoreState>(() => INITIAL_STATE)
 
-type LiveCallRuntime = {
-  callId: string
-  runtimeTarget: RuntimeClientTarget
-  target: ButlerVoiceSessionTarget
-  startedAt: number
-  client: ButlerVoiceWsClient
-  audio: BrowserVoiceAudioPipeline
-  tracker: PlaybackPositionTracker
-  speechGate: IdleSpeechGate
-  unsubscribeEvents: (() => void) | null
-  activeResponseId: string | null
-  activeResponseText: string
-  pendingEndAfterDrain: boolean
-  finishing: boolean
-}
-
-let liveCall: LiveCallRuntime | null = null
+let liveCall: DesktopLiveCallRuntime | null = null
 
 function nextCallId(): string {
   return `call_${createNonSecureContextUuid().slice(0, 12)}`
@@ -120,39 +103,80 @@ function notifySummaryOutcome(summary: ButlerVoiceCallSummaryResult): void {
     return
   }
   toast.warning(
-    translate(
-      'butlerVoice.toast.summaryArchivedFallback',
-      'Voice summary archived locally; could not deliver to main session.'
-    )
+    summary.error ||
+      translate(
+        'butlerVoice.toast.summaryArchivedFallback',
+        'Voice summary archived locally; could not deliver to main session.'
+      )
   )
 }
 
-async function subscribeRuntimeVoiceEvents(
-  runtimeTarget: RuntimeClientTarget,
-  callId: string,
-  onEvent: (event: ButlerVoiceRuntimeEvent) => void
-): Promise<(() => void) | null> {
-  if (runtimeTarget.kind !== 'local' || typeof window.api?.runtime?.subscribe !== 'function') {
-    return null
+/** Subscribes desktop UI to mobile-to-desktop handoff offers even while idle. */
+export function subscribeDesktopButlerVoiceHandoffs(
+  runtimeTarget: RuntimeClientTarget
+): () => void {
+  let disposed = false
+  let unsubscribe: (() => void) | null = null
+  void subscribeDesktopVoiceEvents(runtimeTarget, {}, (event) => {
+    if (event.type === 'handoff-offered' && event.handoff.direction === 'mobile-to-desktop') {
+      useButlerVoiceCallStore.setState({ pendingHandoff: event.handoff })
+    } else if (event.type === 'handoff-claimed') {
+      useButlerVoiceCallStore.setState((state) =>
+        state.pendingHandoff?.handoffId === event.handoffId ? { pendingHandoff: null } : state
+      )
+    }
+  }).then((unsub) => {
+    if (disposed) {
+      unsub?.()
+    } else {
+      unsubscribe = unsub
+    }
+  })
+  return () => {
+    disposed = true
+    unsubscribe?.()
   }
+}
+
+async function mountDesktopCall(params: {
+  callId: string
+  startedAt: number
+  runtimeTarget: RuntimeClientTarget
+  target: ButlerVoiceSessionTarget
+  resumeSessionId?: string
+}): Promise<void> {
   try {
-    const handle = await window.api.runtime.subscribe(
-      { method: 'butlerVoice.eventsSubscribe', params: { callId } },
-      (response) => {
-        if (
-          response.ok &&
-          response.result &&
-          typeof response.result === 'object' &&
-          'type' in response.result
-        ) {
-          // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: butlerVoice.eventsSubscribe stream emits validated ButlerVoiceRuntimeEvent envelopes.
-          onEvent(response.result as ButlerVoiceRuntimeEvent)
-        }
-      }
-    )
-    return () => handle.unsubscribe()
-  } catch {
-    return null
+    await connectDesktopVoiceSession({
+      ...params,
+      getLiveCall: () => liveCall,
+      setLiveCall: (next) => {
+        liveCall = next
+      },
+      setPhase: (phase) => useButlerVoiceCallStore.setState({ phase }),
+      setError: (message) =>
+        useButlerVoiceCallStore.setState({ phase: 'error', errorMessage: message }),
+      setUserSubtitle: (userSubtitle) => useButlerVoiceCallStore.setState({ userSubtitle }),
+      setAssistantSubtitle: (assistantSubtitle) =>
+        useButlerVoiceCallStore.setState({ assistantSubtitle }),
+      setPendingSpeechCount: (pendingSpeechCount) =>
+        useButlerVoiceCallStore.setState({ pendingSpeechCount }),
+      setPendingHandoff: (pendingHandoff) => useButlerVoiceCallStore.setState({ pendingHandoff }),
+      clearMatchingHandoff: (handoffId) =>
+        useButlerVoiceCallStore.setState((state) =>
+          state.pendingHandoff?.handoffId === handoffId ? { pendingHandoff: null } : state
+        ),
+      appendTurn,
+      appendToolRecord: (record) =>
+        useButlerVoiceCallStore.setState((state) => ({
+          toolRecords: [...state.toolRecords, record]
+        })),
+      appendCard,
+      hangUp: hangUpButlerVoiceCall
+    })
+  } catch (error) {
+    const message = errorMessage(error)
+    useButlerVoiceCallStore.setState({ phase: 'error', errorMessage: message })
+    toast.error(message)
   }
 }
 
@@ -163,7 +187,6 @@ export async function startButlerVoiceCall(
   if (liveCall) {
     await hangUpButlerVoiceCall()
   }
-
   const callId = nextCallId()
   const startedAt = Date.now()
   useButlerVoiceCallStore.setState({
@@ -173,127 +196,122 @@ export async function startButlerVoiceCall(
     target,
     startedAt
   })
+  await mountDesktopCall({ callId, startedAt, runtimeTarget, target })
+}
 
-  const audio = new BrowserVoiceAudioPipeline()
-  const tracker = new PlaybackPositionTracker(VOICE_OUTPUT_SAMPLE_RATE)
+export async function handoffDesktopCallToMobile(): Promise<void> {
+  const active = liveCall
+  if (!active || active.finishing) {
+    return
+  }
+  const voiceSessionId = active.client.sessionId
+  if (!voiceSessionId) {
+    return
+  }
+  active.finishing = true
+  liveCall = null
+  const state = useButlerVoiceCallStore.getState()
+
+  active.hangupController.dispose()
+  active.speechGate.dispose()
+  active.unsubscribeEvents?.()
+  active.client.suspendForHandoff()
+  await active.audio.stop().catch(() => undefined)
 
   try {
-    // Open AudioContext + microphone inside the user click gesture before async network waits.
-    await audio.start({
-      onMicChunk: (pcm) => {
-        liveCall?.client.sendAudio(pcm)
-      },
-      onPlayedSamples: () => undefined,
-      onDrained: () => {
-        if (!liveCall || liveCall.callId !== callId) {
-          return
-        }
-        liveCall.tracker.onDrained()
-        if (liveCall.pendingEndAfterDrain) {
-          liveCall.pendingEndAfterDrain = false
-          void hangUpButlerVoiceCall()
-        }
-      }
+    await callRuntimeRpc(active.runtimeTarget, 'butlerVoice.initiateHandoff', {
+      voiceSessionId,
+      callId: active.callId,
+      direction: 'desktop-to-mobile',
+      target: active.target,
+      turns: state.turns,
+      toolRecords: state.toolRecords,
+      companionCards: state.companionCards
     })
-
-    const [auth, brief] = await Promise.all([
-      callRuntimeRpc<ButlerVoiceClientSessionAuth>(
-        runtimeTarget,
-        'butlerVoice.getClientSessionAuth'
-      ),
-      callRuntimeRpc<ButlerVoiceSessionBrief>(runtimeTarget, 'butlerVoice.buildSessionBrief', {
-        target
-      })
-    ])
-
-    let wsClient: ButlerVoiceWsClient
-    const speechGate = new IdleSpeechGate({
-      onSpeak: (announcement) => {
-        wsClient?.say(announcement.text)
-      },
-      onPendingChange: (pendingSpeechCount) => {
-        useButlerVoiceCallStore.setState({ pendingSpeechCount })
-      }
-    })
-
-    wsClient = new ButlerVoiceWsClient(
-      createDesktopVoiceWsHandlers({
-        callId,
-        runtimeTarget,
-        target,
-        audio,
-        tracker,
-        speechGate,
-        getLiveCall: () => liveCall,
-        getWsClient: () => wsClient,
-        setPhase: (phase) => useButlerVoiceCallStore.setState({ phase }),
-        setError: (message) =>
-          useButlerVoiceCallStore.setState({ phase: 'error', errorMessage: message }),
-        setUserSubtitle: (userSubtitle) => useButlerVoiceCallStore.setState({ userSubtitle }),
-        setAssistantSubtitle: (assistantSubtitle) =>
-          useButlerVoiceCallStore.setState({ assistantSubtitle }),
-        appendTurn,
-        appendToolRecord: (record) =>
-          useButlerVoiceCallStore.setState((state) => ({
-            toolRecords: [...state.toolRecords, record]
-          })),
-        appendCard,
-        hangUp: hangUpButlerVoiceCall
-      })
+    useButlerVoiceCallStore.setState({ ...INITIAL_STATE })
+    toast.success(
+      translate(
+        'butlerVoice.handoff.sentToMobile',
+        'Call transferred to phone. Tap to resume within 30 seconds.'
+      )
     )
-
-    const { sessionId } = await wsClient.connect({
-      gatewayUrl: auth.gatewayUrl,
-      apiKey: auth.apiKey,
-      model: VOICE_DIALOGUE_MODEL_ID,
-      instructions: brief.systemPrompt,
-      context: brief.openingContext,
-      greeting: brief.greeting,
-      tools: BUTLER_VOICE_TOOLS,
-      options: { voice: auth.voice }
-    })
-
-    const unsubscribeEvents = await subscribeRuntimeVoiceEvents(runtimeTarget, callId, (event) => {
-      if (event.type === 'companion-card') {
-        appendCard(event.card)
-      } else if (event.type === 'research-completed') {
-        appendCard(event.card)
-        speechGate.enqueue(event.jobId, event.summaryForSpeech)
-      }
-    })
-
-    liveCall = {
-      callId,
-      runtimeTarget,
-      target,
-      startedAt,
-      client: wsClient,
-      audio,
-      tracker,
-      speechGate,
-      unsubscribeEvents,
-      activeResponseId: null,
-      activeResponseText: '',
-      pendingEndAfterDrain: false,
-      finishing: false
-    }
-
-    await callRuntimeRpc(runtimeTarget, 'butlerVoice.registerCall', {
-      callId,
-      voiceSessionId: sessionId,
-      target
-    }).catch(() => undefined)
-
-    speechGate.setSessionState(wsClient.state)
-    useButlerVoiceCallStore.setState({ phase: 'listening' })
   } catch (error) {
-    await audio.stop().catch(() => undefined)
     const message = errorMessage(error)
-    useButlerVoiceCallStore.setState({
-      phase: 'error',
-      errorMessage: message
-    })
+    useButlerVoiceCallStore.setState({ ...INITIAL_STATE, errorMessage: message })
     toast.error(message)
+  }
+}
+
+export async function claimDesktopHandoff(
+  runtimeTarget: RuntimeClientTarget,
+  handoff: ButlerVoiceHandoffPayload
+): Promise<void> {
+  if (liveCall) {
+    await hangUpButlerVoiceCall()
+  }
+  const claimed = await callRuntimeRpc<ButlerVoiceHandoffPayload | null>(
+    runtimeTarget,
+    'butlerVoice.claimHandoff',
+    { handoffId: handoff.handoffId, claimedBy: 'desktop' }
+  )
+  if (!claimed) {
+    useButlerVoiceCallStore.setState({ pendingHandoff: null })
+    toast.warning(
+      translate('butlerVoice.handoff.expired', 'Voice call handoff expired before pickup.')
+    )
+    return
+  }
+  useButlerVoiceCallStore.setState({
+    ...INITIAL_STATE,
+    callId: claimed.callId,
+    phase: 'connecting',
+    target: claimed.target,
+    startedAt: claimed.createdAt,
+    turns: claimed.turns,
+    toolRecords: claimed.toolRecords,
+    companionCards: claimed.companionCards,
+    pendingHandoff: null
+  })
+  await mountDesktopCall({
+    callId: claimed.callId,
+    startedAt: claimed.createdAt,
+    runtimeTarget,
+    target: claimed.target,
+    resumeSessionId: claimed.voiceSessionId
+  })
+}
+
+export async function executeButlerVoiceCardAction(action: ButlerVoiceCardAction): Promise<void> {
+  const active = liveCall
+  if (!active || active.finishing) {
+    return
+  }
+  active.hangupController.noteUserActivity()
+  try {
+    const result = await callRuntimeRpc<ButlerVoiceToolExecuteResult>(
+      active.runtimeTarget,
+      'butlerVoice.executeTool',
+      {
+        callId: active.callId,
+        voiceSessionId: active.client.sessionId,
+        toolCallId: `card_${createNonSecureContextUuid().slice(0, 8)}`,
+        name: action.toolName,
+        argumentsJson: action.argumentsJson,
+        target: active.target
+      }
+    )
+    useButlerVoiceCallStore.setState((state) => ({
+      toolRecords: [...state.toolRecords, result.record]
+    }))
+    if (result.companionCard) {
+      appendCard(result.companionCard)
+    }
+    active.client.inject(
+      `老板刚在伴随卡片上点击了「${action.label}」，结果：${result.record.resultSummary}`
+    )
+    toast.success(result.record.resultSummary)
+  } catch (error) {
+    toast.error(errorMessage(error))
   }
 }
 
@@ -307,6 +325,7 @@ export async function hangUpButlerVoiceCall(): Promise<void> {
   liveCall = null
   useButlerVoiceCallStore.setState({ phase: 'ending' })
 
+  active.hangupController.dispose()
   active.speechGate.dispose()
   active.unsubscribeEvents?.()
   await Promise.allSettled([active.client.close(), active.audio.stop()])
@@ -325,17 +344,11 @@ export async function hangUpButlerVoiceCall(): Promise<void> {
         toolRecords: state.toolRecords
       }
     )
-    useButlerVoiceCallStore.setState({
-      ...INITIAL_STATE,
-      lastSummary: summary
-    })
+    useButlerVoiceCallStore.setState({ ...INITIAL_STATE, lastSummary: summary })
     notifySummaryOutcome(summary)
   } catch (error) {
     const message = errorMessage(error)
-    useButlerVoiceCallStore.setState({
-      ...INITIAL_STATE,
-      errorMessage: message
-    })
+    useButlerVoiceCallStore.setState({ ...INITIAL_STATE, errorMessage: message })
     toast.error(message)
   }
 }
@@ -355,6 +368,7 @@ export function interruptButlerVoice(): void {
   if (!liveCall) {
     return
   }
+  liveCall.hangupController.noteUserActivity()
   liveCall.client.interrupt()
   liveCall.audio.cancelResponse()
 }
@@ -364,7 +378,5 @@ export function toggleButlerVoiceDrawer(): void {
 }
 
 export function dismissButlerVoiceError(): void {
-  useButlerVoiceCallStore.setState((state) =>
-    state.phase === 'error' ? { ...INITIAL_STATE } : { errorMessage: null }
-  )
+  useButlerVoiceCallStore.setState({ phase: 'idle', errorMessage: null })
 }

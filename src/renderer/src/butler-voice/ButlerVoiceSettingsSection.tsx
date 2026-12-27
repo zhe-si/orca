@@ -10,7 +10,9 @@ import { SettingsGroup } from '@/components/settings/section-layout/SettingsGrou
 import {
   DEFAULT_BUTLER_VOICE_GATEWAY_URL,
   DEFAULT_BUTLER_VOICE_ID,
-  type ButlerVoiceGatewayConfigStatus
+  DEFAULT_SWITCHBOARD_CONFIG,
+  type ButlerVoiceGatewayConfigStatus,
+  type ButlerVoiceSwitchboardConfig
 } from '../../../packages/butler-voice/src'
 
 const LOCAL_TARGET = { kind: 'local' as const }
@@ -51,7 +53,100 @@ async function resetButlerVoiceConfig(): Promise<
   }
 }
 
-/** Settings panel for Butler Voice Gateway URL, sealed business API key, voice ID, and Doubao streaming ASR. */
+async function persistSwitchboardConfig(
+  patch: Partial<ButlerVoiceSwitchboardConfig>
+): Promise<{ ok: true; config: ButlerVoiceSwitchboardConfig } | { ok: false; message: string }> {
+  try {
+    const config = await callRuntimeRpc<ButlerVoiceSwitchboardConfig>(
+      LOCAL_TARGET,
+      'butlerVoice.saveSwitchboardConfig',
+      patch
+    )
+    return { ok: true, config }
+  } catch (error) {
+    return { ok: false, message: errorMessage(error) }
+  }
+}
+
+function SwitchboardDndFields({
+  switchboard,
+  saving,
+  onChangeDraft,
+  onSavePatch
+}: {
+  switchboard: ButlerVoiceSwitchboardConfig
+  saving: boolean
+  onChangeDraft: (patch: Partial<ButlerVoiceSwitchboardConfig>) => void
+  onSavePatch: (patch: Partial<ButlerVoiceSwitchboardConfig>) => void
+}): React.JSX.Element {
+  const t = useTranslate()
+  return (
+    <div className="space-y-2 border-t border-border/60 pt-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <p className="text-xs font-medium text-foreground">
+            {t('butlerVoice.settings.switchboardTitle', 'P0 Incoming Call Switchboard')}
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            {t(
+              'butlerVoice.settings.switchboardDesc',
+              'Only rings your phone when away from desktop >= 2m for Needs-You or scheduled callbacks; quiet during DND.'
+            )}
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="xs"
+          variant={switchboard.enabled ? 'default' : 'outline'}
+          disabled={saving}
+          onClick={() => onSavePatch({ enabled: !switchboard.enabled })}
+        >
+          {switchboard.enabled
+            ? t('butlerVoice.settings.enabled', 'Enabled')
+            : t('butlerVoice.settings.disabled', 'Disabled')}
+        </Button>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div className="grid gap-1">
+          <Label htmlFor="butler-voice-dnd-start">
+            {t('butlerVoice.settings.dndStart', 'DND start hour (0-23)')}
+          </Label>
+          <Input
+            id="butler-voice-dnd-start"
+            type="number"
+            min={0}
+            max={23}
+            value={switchboard.dndStartHour}
+            onChange={(event) => {
+              const hour = Math.max(0, Math.min(23, Number(event.target.value) || 0))
+              onChangeDraft({ dndStartHour: hour })
+            }}
+            onBlur={() => onSavePatch({ dndStartHour: switchboard.dndStartHour })}
+          />
+        </div>
+        <div className="grid gap-1">
+          <Label htmlFor="butler-voice-dnd-end">
+            {t('butlerVoice.settings.dndEnd', 'DND end hour (0-23)')}
+          </Label>
+          <Input
+            id="butler-voice-dnd-end"
+            type="number"
+            min={0}
+            max={23}
+            value={switchboard.dndEndHour}
+            onChange={(event) => {
+              const hour = Math.max(0, Math.min(23, Number(event.target.value) || 0))
+              onChangeDraft({ dndEndHour: hour })
+            }}
+            onBlur={() => onSavePatch({ dndEndHour: switchboard.dndEndHour })}
+          />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Settings panel for Butler Voice Gateway URL, sealed business API key, voice ID, and Switchboard DND rules. */
 export function ButlerVoiceSettingsSection({
   onConfigChanged
 }: {
@@ -62,6 +157,9 @@ export function ButlerVoiceSettingsSection({
   const [gatewayUrl, setGatewayUrl] = useState(DEFAULT_BUTLER_VOICE_GATEWAY_URL)
   const [apiKeyDraft, setApiKeyDraft] = useState('')
   const [voiceId, setVoiceId] = useState(DEFAULT_BUTLER_VOICE_ID)
+  const [switchboard, setSwitchboard] = useState<ButlerVoiceSwitchboardConfig>(
+    DEFAULT_SWITCHBOARD_CONFIG
+  )
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -74,6 +172,16 @@ export function ButlerVoiceSettingsSection({
         setStatus(next)
         setGatewayUrl(next.gatewayUrl)
         setVoiceId(next.voice)
+      })
+      .catch(() => undefined)
+    void callRuntimeRpc<ButlerVoiceSwitchboardConfig>(
+      LOCAL_TARGET,
+      'butlerVoice.getSwitchboardConfig'
+    )
+      .then((next) => {
+        if (active) {
+          setSwitchboard(next)
+        }
       })
       .catch(() => undefined)
     return () => {
@@ -118,6 +226,22 @@ export function ButlerVoiceSettingsSection({
         result.message ||
           t('butlerVoice.settings.clearFailed', 'Could not clear Butler Voice API key.')
       )
+    }
+  }
+
+  const handleSaveSwitchboard = async (
+    patch: Partial<ButlerVoiceSwitchboardConfig>
+  ): Promise<void> => {
+    setSaving(true)
+    const result = await persistSwitchboardConfig(patch)
+    setSaving(false)
+    if (result.ok) {
+      setSwitchboard(result.config)
+      toast.success(
+        t('butlerVoice.settings.switchboardSaved', 'Secretary switchboard schedule updated.')
+      )
+    } else {
+      toast.error(result.message)
     }
   }
 
@@ -196,6 +320,13 @@ export function ButlerVoiceSettingsSection({
             </Button>
           ) : null}
         </div>
+
+        <SwitchboardDndFields
+          switchboard={switchboard}
+          saving={saving}
+          onChangeDraft={(patch) => setSwitchboard((prev) => ({ ...prev, ...patch }))}
+          onSavePatch={(patch) => void handleSaveSwitchboard(patch)}
+        />
       </div>
     </SettingsGroup>
   )

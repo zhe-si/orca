@@ -104,3 +104,100 @@ export const ButlerVoiceEventsSubscribeParams = lazyZodSchema(() =>
     })
     .strict()
 )
+
+export const ButlerVoiceSaveSwitchboardConfigParams = lazyZodSchema(() =>
+  z
+    .object({
+      enabled: z.boolean().optional(),
+      awayMinMs: z.number().finite().min(0).max(3_600_000).optional(),
+      aggregationWindowMs: z.number().finite().min(0).max(120_000).optional(),
+      ringTimeoutMs: z.number().finite().min(1_000).max(120_000).optional(),
+      dndStartHour: z.number().int().min(0).max(23).optional(),
+      dndEndHour: z.number().int().min(0).max(23).optional(),
+      dndEndMinute: z.number().int().min(0).max(59).optional(),
+      silenceTimeoutMs: z.number().finite().min(0).max(600_000).optional(),
+      silenceConfirmMs: z.number().finite().min(1_000).max(120_000).optional()
+    })
+    .strict()
+)
+
+export const ButlerVoiceCallIdParams = lazyZodSchema(() =>
+  z
+    .object({
+      callId: z.string().min(1).max(128)
+    })
+    .strict()
+)
+
+export const ButlerVoiceSubscribeTaskCallParams = lazyZodSchema(() =>
+  z
+    .object({
+      label: z.string().min(1).max(256),
+      sessionId: z.string().min(1).max(256).optional(),
+      worktreeId: z.string().min(1).max(256).optional(),
+      attentionKey: z.string().min(1).max(256).optional()
+    })
+    .strict()
+)
+
+const CardActionSchema = lazyZodSchema(() =>
+  z
+    .object({
+      id: z.string().min(1).max(128),
+      label: z.string().min(1).max(128),
+      kind: z.enum(['primary', 'secondary', 'destructive']),
+      toolName: z.string().min(1).max(128),
+      argumentsJson: z.string().max(16 * 1024)
+    })
+    .strict()
+)
+
+const CompanionCardSchema = lazyZodSchema(() =>
+  z
+    .object({
+      id: z.string().min(1).max(128),
+      kind: z.enum(['research', 'items', 'workers', 'summary', 'notice', 'decision']),
+      title: z.string().max(256),
+      summary: z.string().max(512),
+      details: z.string().max(8192).optional(),
+      items: z
+        .array(
+          z
+            .object({
+              id: z.string().max(128),
+              title: z.string().max(256),
+              status: z.string().max(64).optional(),
+              detail: z.string().max(256).optional()
+            })
+            .strict()
+        )
+        .max(32)
+        .optional(),
+      actions: z.array(CardActionSchema).max(8).optional(),
+      createdAt: z.number().finite()
+    })
+    .strict()
+)
+
+export const ButlerVoiceInitiateHandoffParams = lazyZodSchema(() =>
+  z
+    .object({
+      voiceSessionId: z.string().min(1).max(256),
+      callId: z.string().min(1).max(128),
+      direction: z.enum(['desktop-to-mobile', 'mobile-to-desktop']),
+      target: ButlerVoiceTargetSchema,
+      turns: z.array(TranscriptTurnSchema).max(500),
+      toolRecords: z.array(ToolRecordSchema).max(200),
+      companionCards: z.array(CompanionCardSchema).max(32)
+    })
+    .strict()
+)
+
+export const ButlerVoiceClaimHandoffParams = lazyZodSchema(() =>
+  z
+    .object({
+      handoffId: z.string().min(1).max(128),
+      claimedBy: z.enum(['desktop', 'mobile'])
+    })
+    .strict()
+)

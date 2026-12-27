@@ -431,11 +431,16 @@ import {
 import { BrowserOpenUrlParams, BrowserTabCreateParams } from './browser/browser-tab-create-params'
 import {
   ButlerVoiceBuildBriefParams,
+  ButlerVoiceCallIdParams,
+  ButlerVoiceClaimHandoffParams,
   ButlerVoiceEventsSubscribeParams,
   ButlerVoiceExecuteToolParams,
   ButlerVoiceFinishCallParams,
+  ButlerVoiceInitiateHandoffParams,
   ButlerVoiceRegisterCallParams,
-  ButlerVoiceSaveConfigParams
+  ButlerVoiceSaveConfigParams,
+  ButlerVoiceSaveSwitchboardConfigParams,
+  ButlerVoiceSubscribeTaskCallParams
 } from './butler-voice/butler-voice-params'
 import {
   ClaimLegacyJournalRetirementParams,
@@ -1862,15 +1867,22 @@ export const RPC_PARAMS_BY_METHOD = {
   'browser.viewport': Viewport,
   'browser.wait': Wait,
   'browser.zoom': PageZoom,
+  'butlerVoice.answerIncomingCall': ButlerVoiceCallIdParams,
   'butlerVoice.buildSessionBrief': ButlerVoiceBuildBriefParams,
+  'butlerVoice.claimHandoff': ButlerVoiceClaimHandoffParams,
   'butlerVoice.clearConfig': null,
+  'butlerVoice.declineIncomingCall': ButlerVoiceCallIdParams,
   'butlerVoice.eventsSubscribe': ButlerVoiceEventsSubscribeParams,
   'butlerVoice.executeTool': ButlerVoiceExecuteToolParams,
   'butlerVoice.finishCall': ButlerVoiceFinishCallParams,
   'butlerVoice.getClientSessionAuth': null,
   'butlerVoice.getConfig': null,
+  'butlerVoice.getSwitchboardConfig': null,
+  'butlerVoice.initiateHandoff': ButlerVoiceInitiateHandoffParams,
   'butlerVoice.registerCall': ButlerVoiceRegisterCallParams,
   'butlerVoice.saveConfig': ButlerVoiceSaveConfigParams,
+  'butlerVoice.saveSwitchboardConfig': ButlerVoiceSaveSwitchboardConfigParams,
+  'butlerVoice.subscribeTaskCall': ButlerVoiceSubscribeTaskCallParams,
   'clientWrite.answer': ClientWriteAnswer,
   'clipboard.abortImageUpload': AbortImageUpload,
   'clipboard.appendImageUploadChunk': AppendImageUploadChunk,

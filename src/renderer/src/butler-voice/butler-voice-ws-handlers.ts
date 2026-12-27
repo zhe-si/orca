@@ -10,6 +10,7 @@ import type {
   ButlerVoiceToolExecutionRecord,
   ButlerVoiceTranscriptTurn,
   ButlerVoiceWsClient,
+  CallHangupController,
   IdleSpeechGate,
   PlaybackPositionTracker
 } from '../../../packages/butler-voice/src'
@@ -29,6 +30,7 @@ export type DesktopVoiceWsHandlerDeps = {
   audio: BrowserVoiceAudioPipeline
   tracker: PlaybackPositionTracker
   speechGate: IdleSpeechGate
+  hangupController: CallHangupController
   getLiveCall: () => DesktopVoiceLiveState | null
   getWsClient: () => ButlerVoiceWsClient
   setPhase: (phase: 'listening' | 'speaking' | 'tool_pending' | 'error') => void
@@ -61,9 +63,11 @@ export function createDesktopVoiceWsHandlers(
     },
     onTranscriptStarted: () => {
       deps.speechGate.noteUserSpeechStarted()
+      deps.hangupController.noteUserActivity()
     },
     onTranscriptDelta: (_id, text) => {
       deps.speechGate.noteUserSpeechDelta()
+      deps.hangupController.noteUserActivity()
       deps.setUserSubtitle(text)
     },
     onTranscriptCompleted: (_id, text) => {
@@ -72,6 +76,7 @@ export function createDesktopVoiceWsHandlers(
       deps.setUserSubtitle(clean)
       if (clean) {
         deps.appendTurn({ role: 'user', text: clean, timestamp: Date.now() })
+        deps.hangupController.checkUserUtterance(clean)
       }
     },
     onResponseCreated: (responseId) => {
@@ -79,6 +84,7 @@ export function createDesktopVoiceWsHandlers(
       if (!active) {
         return
       }
+      deps.hangupController.noteAssistantActivity()
       active.activeResponseId = responseId
       active.activeResponseText = ''
       deps.tracker.beginResponse(responseId)
@@ -178,13 +184,7 @@ export function createDesktopVoiceWsHandlers(
           const current = isCurrent()
           if (result.shouldEndCall && current) {
             current.pendingEndAfterDrain = true
-            setTimeout(() => {
-              const live = isCurrent()
-              if (live && live.pendingEndAfterDrain) {
-                live.pendingEndAfterDrain = false
-                void deps.hangUp()
-              }
-            }, 3_500)
+            deps.hangupController.requestEndAfterDrain()
           }
         })
         .catch((error: unknown) => {

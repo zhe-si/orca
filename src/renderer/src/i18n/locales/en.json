@@ -36754,7 +36754,8 @@
       "interrupt": "Interrupt secretary",
       "collapseDrawer": "Hide transcript and cards",
       "expandDrawer": "Show transcript and cards",
-      "hangUp": "Hang up"
+      "hangUp": "Hang up",
+      "transferToPhone": "Transfer call to phone"
     },
     "phase": {
       "connecting": "Connecting…",
@@ -36788,7 +36789,20 @@
       "voiceIdLabel": "Secretary voice ID",
       "voiceIdPlaceholder": "zh_female_vv_jupiter_bigtts",
       "saveButton": "Save & set Doubao ASR default",
-      "clearButton": "Clear key"
+      "clearButton": "Clear key",
+      "switchboardTitle": "P0 Incoming Call Switchboard",
+      "switchboardDesc": "Only rings your phone when away from desktop >= 2m for Needs-You or scheduled callbacks; quiet during DND.",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "dndStart": "DND start hour (0-23)",
+      "dndEnd": "DND end hour (0-23)",
+      "switchboardSaved": "Secretary switchboard schedule updated."
+    },
+    "handoff": {
+      "sentToMobile": "Call transferred to phone. Tap to resume within 30 seconds.",
+      "expired": "Voice call handoff expired before pickup.",
+      "incomingFromMobile": "Voice call transferred from phone",
+      "pickup": "Continue here"
     }
   }
 }

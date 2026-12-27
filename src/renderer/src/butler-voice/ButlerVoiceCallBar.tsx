@@ -1,5 +1,16 @@
 import { useEffect, useState } from 'react'
-import { ChevronDown, ChevronUp, Hand, Mic, MicOff, PhoneOff, Sparkles, X } from 'lucide-react'
+import {
+  ChevronDown,
+  ChevronUp,
+  Hand,
+  Mic,
+  MicOff,
+  PhoneIncoming,
+  PhoneOff,
+  Smartphone,
+  Sparkles,
+  X
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
@@ -10,13 +21,19 @@ import type {
   ButlerVoiceTranscriptTurn
 } from '../../../packages/butler-voice/src'
 import {
+  claimDesktopHandoff,
   dismissButlerVoiceError,
+  executeButlerVoiceCardAction,
+  handoffDesktopCallToMobile,
   hangUpButlerVoiceCall,
   interruptButlerVoice,
+  subscribeDesktopButlerVoiceHandoffs,
   toggleButlerVoiceDrawer,
   toggleButlerVoiceMute,
   useButlerVoiceCallStore
 } from './butler-voice-store'
+
+const LOCAL_TARGET = { kind: 'local' as const }
 
 function formatElapsed(seconds: number): string {
   const mins = Math.floor(seconds / 60)
@@ -68,7 +85,7 @@ function ButlerVoiceDrawer({
   return (
     <div
       data-testid="butler-voice-drawer"
-      className="scrollbar-sleek max-h-52 space-y-2 overflow-y-auto border-t border-border/60 bg-muted/30 px-3 py-2 text-xs"
+      className="scrollbar-sleek max-h-56 space-y-2 overflow-y-auto border-t border-border/60 bg-muted/30 px-3 py-2 text-xs"
     >
       {companionCards.length > 0 ? (
         <div className="space-y-1.5">
@@ -91,6 +108,30 @@ function ButlerVoiceDrawer({
                 <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-[11px] text-muted-foreground">
                   {card.details}
                 </p>
+              ) : null}
+              {card.actions && card.actions.length > 0 ? (
+                <div
+                  data-testid="butler-voice-card-actions"
+                  className="mt-2 flex flex-wrap items-center gap-1.5"
+                >
+                  {card.actions.map((action) => (
+                    <Button
+                      key={action.id}
+                      type="button"
+                      size="xs"
+                      variant={
+                        action.kind === 'primary'
+                          ? 'default'
+                          : action.kind === 'destructive'
+                            ? 'destructive'
+                            : 'secondary'
+                      }
+                      onClick={() => void executeButlerVoiceCardAction(action)}
+                    >
+                      {action.label}
+                    </Button>
+                  ))}
+                </div>
               ) : null}
             </div>
           ))}
@@ -128,7 +169,7 @@ function ButlerVoiceDrawer({
 
 /**
  * Non-blocking embedded top voice bar rendered inside the chat pane:
- * never obscures the transcript or code editor; expands a compact collapsible tray on demand.
+ * never obscures the transcript or code editor; supports interactive micro-cards and desktop <-> phone handoff.
  */
 export function ButlerVoiceCallBar({
   sessionId
@@ -146,7 +187,10 @@ export function ButlerVoiceCallBar({
   const turns = useButlerVoiceCallStore((s) => s.turns)
   const companionCards = useButlerVoiceCallStore((s) => s.companionCards)
   const pendingSpeechCount = useButlerVoiceCallStore((s) => s.pendingSpeechCount)
+  const pendingHandoff = useButlerVoiceCallStore((s) => s.pendingHandoff)
   const errorMessage = useButlerVoiceCallStore((s) => s.errorMessage)
+
+  useEffect(() => subscribeDesktopButlerVoiceHandoffs(LOCAL_TARGET), [])
 
   const matchesPane = !sessionId || !callSessionId || callSessionId === sessionId
   const active = phase !== 'idle' && matchesPane
@@ -157,6 +201,28 @@ export function ButlerVoiceCallBar({
       phase === 'speaking' ||
       phase === 'tool_pending')
   const elapsedSeconds = useElapsedCallSeconds(startedAt, running)
+
+  if (!active && pendingHandoff && pendingHandoff.direction === 'mobile-to-desktop') {
+    return (
+      <div
+        data-testid="butler-voice-handoff-banner"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card/95 px-3 py-1.5 text-xs"
+      >
+        <span className="flex items-center gap-1.5 text-foreground">
+          <PhoneIncoming className="size-3.5 text-status-success" />
+          {t('butlerVoice.handoff.incomingFromMobile', 'Voice call transferred from phone')}
+        </span>
+        <Button
+          type="button"
+          size="xs"
+          variant="default"
+          onClick={() => void claimDesktopHandoff(LOCAL_TARGET, pendingHandoff)}
+        >
+          {t('butlerVoice.handoff.pickup', 'Continue here')}
+        </Button>
+      </div>
+    )
+  }
 
   if (!active) {
     return null
@@ -252,6 +318,17 @@ export function ButlerVoiceCallBar({
               <Hand className="size-3.5" />
             </Button>
           ) : null}
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            data-testid="butler-voice-handoff-button"
+            aria-label={t('butlerVoice.bar.transferToPhone', 'Transfer call to phone')}
+            onClick={() => void handoffDesktopCallToMobile()}
+          >
+            <Smartphone className="size-3.5" />
+          </Button>
 
           <Button
             type="button"

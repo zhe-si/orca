@@ -10712,7 +10712,36 @@
       "expand": "Expand cards",
       "hangUp": "Hang up",
       "youPrefix": "You: ",
-      "secretaryPrefix": "Secretary: "
+      "secretaryPrefix": "Secretary: ",
+      "declineCall": "Decline call",
+      "answerCall": "Answer call",
+      "handoffIncoming": "Desktop voice call ready to continue",
+      "handoffPickup": "Resume",
+      "missedCallTitle": "Missed secretary call",
+      "callBack": "Call back",
+      "dismiss": "Dismiss",
+      "handsFreeActive": "Hands-free standby ({{minutes}}m)",
+      "stopStandby": "Off",
+      "standby30": "Standby 30m",
+      "standby60": "Standby 60m",
+      "oemSetup": "Phone setup",
+      "error": "Voice error",
+      "antiSpeakerphonePaused": "Paused to prevent speakerphone leak",
+      "allowSpeaker": "Speaker",
+      "continueText": "Text",
+      "transferDesktop": "Transfer to desktop"
+    },
+    "oem": {
+      "batteryTitle": "1. Unrestricted battery",
+      "batteryHint": "Keep incoming voice switchboard reachable while screen is off.",
+      "autostartTitle": "2. Allow background launch",
+      "autostartHint": "Enable auto-launch and background running in OnePlus / Huawei battery settings.",
+      "fullScreenTitle": "3. Full-screen incoming call",
+      "fullScreenHint": "Allow lock-screen incoming call display on Android 14+.",
+      "huaweiPopupTitle": "4. Background pop-up (Huawei / Honor)",
+      "huaweiPopupHint": "Allow HarmonyOS lock-screen call cards to surface reliably.",
+      "title": "OnePlus / Huawei Call Setup",
+      "close": "Close setup guide"
     }
   }
 }

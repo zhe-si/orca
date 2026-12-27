@@ -1,0 +1,284 @@
+package expo.modules.orcavoicecall
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.telecom.DisconnectCause
+import android.util.Log
+import androidx.core.telecom.CallAttributesCompat
+import androidx.core.telecom.CallControlScope
+import androidx.core.telecom.CallsManager
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+/**
+ * Jetpack androidx.core:core-telecom (CAPABILITY_SELF_MANAGED) incoming call bridge
+ * paired with FullScreenIntent lock-screen backup for OnePlus (Android 16) + Huawei (HarmonyOS 4).
+ * Drives Bluetooth HFP ring, headset double-tap onAnswer / onDisconnect, and 25s no-answer timeout.
+ */
+class TelecomCallBridge(
+  private val context: Context,
+  private val routeGuard: AudioRouteGuard
+) {
+  companion object {
+    private const val TAG = "OrcaTelecomBridge"
+    private const val RING_CHANNEL_ID = "orca_voice_incoming_ring_channel"
+    private const val RING_NOTIFICATION_ID = 41002
+  }
+
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val callsManager = CallsManager(context)
+
+  @Volatile
+  private var telecomRegistered = false
+
+  @Volatile
+  private var activeCallId: String? = null
+
+  @Volatile
+  private var answeredCallId: String? = null
+
+  @Volatile
+  private var activeCallScope: CallControlScope? = null
+
+  private var callTerminatedSignal: CompletableDeferred<Unit>? = null
+  private var ringTimeoutRunnable: Runnable? = null
+
+  init {
+    VoiceCallEventHub.onActivityAnswer = { callId -> answerCall(callId) }
+    VoiceCallEventHub.onActivityDecline = { callId -> declineCall(callId) }
+  }
+
+  fun registerTelecom(): Boolean {
+    if (telecomRegistered) {
+      return true
+    }
+    return try {
+      callsManager.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE)
+      telecomRegistered = true
+      true
+    } catch (e: Exception) {
+      Log.w(TAG, "registerAppWithTelecom failed (will use FullScreenIntent fallback): ${e.message}")
+      false
+    }
+  }
+
+  fun presentIncomingCall(
+    callId: String,
+    callerName: String,
+    headline: String,
+    ringTimeoutMs: Long
+  ): Boolean {
+    if (activeCallId != null) {
+      return false
+    }
+    activeCallId = callId
+    registerTelecom()
+    postFullScreenIncomingNotification(callId, callerName, headline)
+    armRingTimeout(callId, ringTimeoutMs)
+
+    if (telecomRegistered) {
+      val attributes = CallAttributesCompat(
+        displayName = callerName,
+        address = Uri.parse("sip:orca-switchboard@local"),
+        direction = CallAttributesCompat.DIRECTION_INCOMING,
+        callType = CallAttributesCompat.CALL_TYPE_AUDIO_CALL,
+        callCapabilities = CallAttributesCompat.SUPPORTS_SET_INACTIVE
+      )
+      val doneSignal = CompletableDeferred<Unit>()
+      callTerminatedSignal = doneSignal
+      scope.launch {
+        try {
+          callsManager.addCall(
+            callAttributes = attributes,
+            onAnswer = { _ ->
+              onAnsweredInternal(callId)
+            },
+            onDisconnect = { _ ->
+              onDisconnectedInternal(callId, "headset_or_telecom")
+              doneSignal.complete(Unit)
+            },
+            onSetActive = {
+              routeGuard.setCallAudioActive(true)
+            },
+            onSetInactive = {
+              // Keep call alive cleanly without dropping audio route.
+            }
+          ) {
+            activeCallScope = this
+            doneSignal.await()
+          }
+        } catch (e: Exception) {
+          Log.w(TAG, "core-telecom addCall fell back to FullScreenIntent: ${e.message}")
+        } finally {
+          activeCallScope = null
+        }
+      }
+    }
+    return true
+  }
+
+  fun answerCall(callId: String): Boolean {
+    if (activeCallId != callId) {
+      return false
+    }
+    cancelRingNotificationAndTimeout()
+    val control = activeCallScope
+    if (control != null) {
+      scope.launch {
+        try {
+          control.answer(CallAttributesCompat.CALL_TYPE_AUDIO_CALL)
+        } catch (_: Exception) {
+        }
+        onAnsweredInternal(callId)
+      }
+    } else {
+      onAnsweredInternal(callId)
+    }
+    return true
+  }
+
+  fun declineCall(callId: String): Boolean {
+    if (activeCallId != callId) {
+      return false
+    }
+    cancelRingNotificationAndTimeout()
+    val control = activeCallScope
+    if (control != null) {
+      scope.launch {
+        try {
+          control.disconnect(DisconnectCause(DisconnectCause.REJECTED))
+        } catch (_: Exception) {
+        }
+        callTerminatedSignal?.complete(Unit)
+      }
+    } else {
+      callTerminatedSignal?.complete(Unit)
+    }
+    activeCallId = null
+    routeGuard.setCallAudioActive(false)
+    VoiceCallSignalingService.setInCall(context, false)
+    VoiceCallEventHub.emit("onIncomingCallDeclined", mapOf("callId" to callId, "reason" to "declined"))
+    return true
+  }
+
+  fun endCall(callId: String): Boolean {
+    if (activeCallId != null && activeCallId != callId) {
+      return false
+    }
+    cancelRingNotificationAndTimeout()
+    val control = activeCallScope
+    if (control != null) {
+      scope.launch {
+        try {
+          control.disconnect(DisconnectCause(DisconnectCause.LOCAL))
+        } catch (_: Exception) {
+        }
+        callTerminatedSignal?.complete(Unit)
+      }
+    } else {
+      callTerminatedSignal?.complete(Unit)
+    }
+    onDisconnectedInternal(callId, "local_end")
+    return true
+  }
+
+  private fun onAnsweredInternal(callId: String) {
+    if (answeredCallId == callId) {
+      return
+    }
+    answeredCallId = callId
+    cancelRingNotificationAndTimeout()
+    routeGuard.setCallAudioActive(true)
+    VoiceCallSignalingService.setInCall(context, true)
+    VoiceCallEventHub.emit("onIncomingCallAnswered", mapOf("callId" to callId))
+  }
+
+  private fun onDisconnectedInternal(callId: String, reason: String) {
+    cancelRingNotificationAndTimeout()
+    activeCallId = null
+    if (answeredCallId == callId) {
+      answeredCallId = null
+    }
+    routeGuard.setCallAudioActive(false)
+    VoiceCallSignalingService.setInCall(context, false)
+    VoiceCallEventHub.emit("onCallDisconnected", mapOf("callId" to callId, "reason" to reason))
+  }
+
+  private fun armRingTimeout(callId: String, timeoutMs: Long) {
+    ringTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+    val runnable = Runnable {
+      if (activeCallId == callId) {
+        declineCall(callId)
+      }
+    }
+    ringTimeoutRunnable = runnable
+    mainHandler.postDelayed(runnable, timeoutMs.coerceAtLeast(5_000L))
+  }
+
+  private fun cancelRingNotificationAndTimeout() {
+    ringTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+    ringTimeoutRunnable = null
+    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    nm?.cancel(RING_NOTIFICATION_ID)
+  }
+
+  private fun postFullScreenIncomingNotification(
+    callId: String,
+    callerName: String,
+    headline: String
+  ) {
+    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(RING_CHANNEL_ID) == null) {
+      val channel = NotificationChannel(
+        RING_CHANNEL_ID,
+        "Orca 秘书总机来电",
+        NotificationManager.IMPORTANCE_HIGH
+      ).apply {
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        enableVibration(true)
+      }
+      nm.createNotificationChannel(channel)
+    }
+
+    val fullScreenIntent = IncomingCallActivity.createIntent(context, callId, callerName, headline)
+    val fullScreenPending = PendingIntent.getActivity(
+      context,
+      41002,
+      fullScreenIntent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    val iconId = context.resources.getIdentifier("ic_orca_call_stat", "drawable", context.packageName)
+      .takeIf { it != 0 } ?: android.R.drawable.stat_sys_phone_call
+
+    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      Notification.Builder(context, RING_CHANNEL_ID)
+    } else {
+      @Suppress("DEPRECATION")
+      Notification.Builder(context)
+    }
+
+    val notification = builder
+      .setSmallIcon(iconId)
+      .setContentTitle(callerName)
+      .setContentText(headline)
+      .setCategory(Notification.CATEGORY_CALL)
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .setOngoing(true)
+      .setAutoCancel(true)
+      .setFullScreenIntent(fullScreenPending, true)
+      .build()
+
+    nm.notify(RING_NOTIFICATION_ID, notification)
+  }
+}

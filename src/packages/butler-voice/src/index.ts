@@ -15,20 +15,39 @@ export {
   VOICE_PROTOCOL_VERSION
 } from './voice-protocol'
 export { PlaybackPositionTracker, snapOpenedSentenceEnd } from './playback-position'
-export type {
-  ButlerVoiceCallPhase,
-  ButlerVoiceCallSummaryResult,
-  ButlerVoiceClientSessionAuth,
-  ButlerVoiceCompanionCard,
-  ButlerVoiceGatewayConfigStatus,
-  ButlerVoiceRuntimeEvent,
-  ButlerVoiceSessionBrief,
-  ButlerVoiceSessionTarget,
-  ButlerVoiceSummaryDeliveryMode,
-  ButlerVoiceToolExecuteResult,
-  ButlerVoiceToolExecutionRecord,
-  ButlerVoiceTranscriptTurn
+export {
+  DEFAULT_SWITCHBOARD_CONFIG,
+  type ButlerVoiceCallPhase,
+  type ButlerVoiceCallSummaryResult,
+  type ButlerVoiceCardAction,
+  type ButlerVoiceClientSessionAuth,
+  type ButlerVoiceCompanionCard,
+  type ButlerVoiceGatewayConfigStatus,
+  type ButlerVoiceHandoffDirection,
+  type ButlerVoiceHandoffPayload,
+  type ButlerVoiceIncomingCallEvent,
+  type ButlerVoiceMissedCallCard,
+  type ButlerVoiceRuntimeEvent,
+  type ButlerVoiceScheduledCallback,
+  type ButlerVoiceSessionBrief,
+  type ButlerVoiceSessionTarget,
+  type ButlerVoiceSummaryDeliveryMode,
+  type ButlerVoiceSwitchboardAgendaItem,
+  type ButlerVoiceSwitchboardConfig,
+  type ButlerVoiceToolExecuteResult,
+  type ButlerVoiceToolExecutionRecord,
+  type ButlerVoiceTranscriptTurn
 } from './secretary-types'
+export {
+  CallHangupController,
+  matchesLocalEndPhrase,
+  SILENCE_CHECK_PROMPT
+} from './hangup-controller'
+export {
+  TimedHandsFreeStandby,
+  type HandsFreeDurationMinutes,
+  type HandsFreeStandbyState
+} from './timed-handsfree-standby'
 export { BUTLER_VOICE_TOOLS, isMutatingToolCall, serializeToolResult } from './secretary-tools'
 export {
   assembleSessionBrief,

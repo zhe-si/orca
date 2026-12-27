@@ -75,7 +75,14 @@ function connectHost({
 }
 
 /** Turns changes to the store, the worktree catalog and the bots into notices for clients. */
-function publishHostChanges({ host, catalog, events, commands, bots }: RuntimeParts): void {
+function publishHostChanges({
+  host,
+  catalog,
+  events,
+  commands,
+  bots,
+  butlerVoice
+}: RuntimeParts): void {
   const { store, service } = host
   const emit = events.emitClientEvent
   const onSettingsChanged = store?.onSettingsChanged?.bind(store)
@@ -104,4 +111,5 @@ function publishHostChanges({ host, catalog, events, commands, bots }: RuntimePa
   })
   watchPairedServerAskListening(service, onSettingsChanged)
   syncPRAutoRefreshCadence(store)
+  service.onNotificationDispatched((event) => butlerVoice.onMobileNotification(event))
 }

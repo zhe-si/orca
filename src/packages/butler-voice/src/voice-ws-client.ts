@@ -50,6 +50,13 @@ export type ButlerVoiceConnectParams = {
   wsFactory?: VoiceWsFactory
 }
 
+export type ButlerVoiceResumeParams = {
+  gatewayUrl: string
+  apiKey: string
+  sessionId: string
+  wsFactory?: VoiceWsFactory
+}
+
 const WS_OPEN = 1
 const WS_CONNECTING = 0
 
@@ -158,6 +165,62 @@ export class ButlerVoiceWsClient {
     this.transitionState(updated.session.state)
     this.attachLiveSocket(socket)
     return { sessionId: this._sessionId }
+  }
+
+  /**
+   * Resumes an existing voice gateway session inside the 30-second retention window
+   * using subprotocol `["voice", "bearer.<key>", "resume.<sessionId>"]` (Desktop <-> Mobile handoff).
+   */
+  async resume(
+    params: ButlerVoiceResumeParams
+  ): Promise<{ sessionId: string; state: VoiceSessionState }> {
+    this.wsUrl = toVoiceWsUrl(params.gatewayUrl)
+    this.apiKey = params.apiKey
+    this.wsFactory = params.wsFactory ?? defaultVoiceWsFactory
+    this._sessionId = params.sessionId
+    this.closing = false
+    this.reconnecting = false
+    this.reconnectUsedForDrop = false
+    this._state = 'pending'
+
+    const protocols = buildVoiceSubprotocols(params.apiKey, params.sessionId)
+    const { socket, event: resumed } = await openVoiceSocketAndWait(
+      this.wsFactory,
+      this.wsUrl,
+      protocols,
+      (event): event is Extract<VoiceServerEvent, { type: 'session.resumed' }> =>
+        event.type === 'session.resumed',
+      CONFIGURE_TIMEOUT_MS,
+      'Timed out waiting for voice session.resumed'
+    )
+    this.socket = socket
+    this._sessionId = resumed.session.id || params.sessionId
+    this.attachLiveSocket(socket)
+    this.transitionState(resumed.session.state)
+    this.handlers.onResumed?.(resumed.session.state)
+    return { sessionId: this._sessionId, state: resumed.session.state }
+  }
+
+  /**
+   * Detaches local socket WITHOUT sending `session.close` so the voice gateway keeps the
+   * session alive for 30s for another device to take over via `resume.<sessionId>`.
+   */
+  suspendForHandoff(): void {
+    this.closing = true
+    this.unbindSocket?.()
+    this.unbindSocket = null
+    if (
+      this.socket &&
+      (this.socket.readyState === WS_OPEN || this.socket.readyState === WS_CONNECTING)
+    ) {
+      try {
+        this.socket.close(4000, 'device_handoff')
+      } catch {
+        // ignore
+      }
+    }
+    this.socket = null
+    this.transitionState('closed')
   }
 
   sendAudio(pcmChunk: Uint8Array): void {

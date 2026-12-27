@@ -1,10 +1,15 @@
 import {
   ButlerVoiceBuildBriefParams,
+  ButlerVoiceCallIdParams,
+  ButlerVoiceClaimHandoffParams,
   ButlerVoiceEventsSubscribeParams,
   ButlerVoiceExecuteToolParams,
   ButlerVoiceFinishCallParams,
+  ButlerVoiceInitiateHandoffParams,
   ButlerVoiceRegisterCallParams,
-  ButlerVoiceSaveConfigParams
+  ButlerVoiceSaveConfigParams,
+  ButlerVoiceSaveSwitchboardConfigParams,
+  ButlerVoiceSubscribeTaskCallParams
 } from '#shared/rpc-contract/butler-voice/butler-voice-params'
 import { defineMethod, defineStreamingMethod } from '../../core'
 
@@ -34,6 +39,63 @@ export const BUTLER_VOICE_METHODS = [
     callers: { phone: 'paired-desktop', teammate: 'refused' },
     params: null,
     handler: (_params, { runtime }) => runtime.parts.butlerVoice.clearConfig()
+  }),
+  defineMethod({
+    name: 'butlerVoice.getSwitchboardConfig',
+    permission: 'workspace',
+    share: 'not-shared',
+    callers: { phone: 'paired-desktop', teammate: 'refused' },
+    params: null,
+    handler: (_params, { runtime }) => runtime.parts.butlerVoice.getSwitchboardConfig()
+  }),
+  defineMethod({
+    name: 'butlerVoice.saveSwitchboardConfig',
+    permission: 'settings-write',
+    share: 'not-shared',
+    callers: { phone: 'paired-desktop', teammate: 'refused' },
+    params: ButlerVoiceSaveSwitchboardConfigParams,
+    handler: (params, { runtime }) => runtime.parts.butlerVoice.saveSwitchboardConfig(params)
+  }),
+  defineMethod({
+    name: 'butlerVoice.answerIncomingCall',
+    permission: 'workspace',
+    share: 'not-shared',
+    callers: { phone: 'execution-host', teammate: 'refused' },
+    params: ButlerVoiceCallIdParams,
+    handler: (params, { runtime }) => runtime.parts.butlerVoice.answerIncomingCall(params.callId)
+  }),
+  defineMethod({
+    name: 'butlerVoice.declineIncomingCall',
+    permission: 'workspace',
+    share: 'not-shared',
+    callers: { phone: 'execution-host', teammate: 'refused' },
+    params: ButlerVoiceCallIdParams,
+    handler: (params, { runtime }) => runtime.parts.butlerVoice.declineIncomingCall(params.callId)
+  }),
+  defineMethod({
+    name: 'butlerVoice.subscribeTaskCall',
+    permission: 'workspace',
+    share: 'not-shared',
+    callers: { phone: 'execution-host', teammate: 'refused' },
+    params: ButlerVoiceSubscribeTaskCallParams,
+    handler: (params, { runtime }) => runtime.parts.butlerVoice.subscribeTaskCall(params)
+  }),
+  defineMethod({
+    name: 'butlerVoice.initiateHandoff',
+    permission: 'workspace',
+    share: 'not-shared',
+    callers: { phone: 'execution-host', teammate: 'refused' },
+    params: ButlerVoiceInitiateHandoffParams,
+    handler: (params, { runtime }) => runtime.parts.butlerVoice.initiateHandoff(params)
+  }),
+  defineMethod({
+    name: 'butlerVoice.claimHandoff',
+    permission: 'workspace',
+    share: 'not-shared',
+    callers: { phone: 'execution-host', teammate: 'refused' },
+    params: ButlerVoiceClaimHandoffParams,
+    handler: (params, { runtime }) =>
+      runtime.parts.butlerVoice.claimHandoff(params.handoffId, params.claimedBy)
   }),
   defineMethod({
     name: 'butlerVoice.getClientSessionAuth',
@@ -89,7 +151,12 @@ export const BUTLER_VOICE_METHODS = [
         }
         const key = `butler-voice:${connectionId ?? 'local'}:${++eventSubSeq}`
         const stopListening = runtime.parts.butlerVoice.subscribeEvents((event) => {
-          if (params.callId && 'callId' in event && event.callId !== params.callId) {
+          if (
+            params.callId &&
+            'callId' in event &&
+            event.type !== 'incoming-call-canceled' &&
+            event.callId !== params.callId
+          ) {
             return
           }
           emit(event)

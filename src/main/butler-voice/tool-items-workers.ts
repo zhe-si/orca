@@ -13,6 +13,19 @@ export type ToolRouterContext = {
   target: ButlerVoiceSessionTarget
   emitEvent: (event: ButlerVoiceRuntimeEvent) => void
   injectContext?: typeof injectVoiceSessionContext
+  scheduleCallback?: (input: {
+    itemUid?: string
+    itemRef?: string
+    botId?: string
+    title: string
+    reason: string
+    fireAt: number
+  }) => Promise<unknown>
+  subscribeTaskCall?: (input: {
+    label: string
+    sessionId?: string
+    worktreeId?: string
+  }) => Promise<unknown>
 }
 
 export function asString(value: unknown): string | undefined {
@@ -75,10 +88,34 @@ export async function handleListAndShowItems(
     const events = await ctx.host.getBotItemEvents(record.uid, 12)
     const card: ButlerVoiceCompanionCard = {
       id: `item-${record.uid}-${Date.now()}`,
-      kind: 'items',
+      kind: 'decision',
       title: `事项 #${record.number} · ${record.title}`,
       summary: `状态：${record.status}`,
       details: record.description ?? undefined,
+      actions: [
+        {
+          id: `done-${record.number}`,
+          label: '标为完成',
+          kind: 'primary',
+          toolName: 'act_on_item',
+          argumentsJson: JSON.stringify({
+            action: 'status',
+            itemRef: String(record.number),
+            status: 'done'
+          })
+        },
+        {
+          id: `snooze-${record.number}`,
+          label: '半小时后再打',
+          kind: 'secondary',
+          toolName: 'act_on_item',
+          argumentsJson: JSON.stringify({
+            action: 'snooze',
+            itemRef: String(record.number),
+            snoozeMinutes: 30
+          })
+        }
+      ],
       createdAt: Date.now()
     }
     return {
@@ -207,9 +244,17 @@ export async function handleActOnItem(
     const minutes = asInt(args.snoozeMinutes, 30, 1, 7 * 24 * 60)
     const until = Date.now() + minutes * 60_000
     await ctx.host.snoozeBotItem(item.uid, item.lastEventId, until)
+    await ctx.scheduleCallback?.({
+      itemUid: item.uid,
+      itemRef: ref,
+      botId: asString(args.botId) ?? ctx.target.botId,
+      title: item.title,
+      reason: `按约定延后 ${minutes} 分钟回拨确认`,
+      fireAt: until
+    })
     return {
-      payload: { ok: true, item: ref, snoozedMinutes: minutes, until },
-      summary: `已将事项 ${ref}（${item.title}）延后 ${minutes} 分钟提醒`,
+      payload: { ok: true, item: ref, snoozedMinutes: minutes, until, callbackScheduled: true },
+      summary: `已将事项 ${ref}（${item.title}）延后 ${minutes} 分钟并登记准点回拨`,
       refs: [ref]
     }
   }

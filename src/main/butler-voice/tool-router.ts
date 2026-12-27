@@ -254,6 +254,15 @@ export async function executeButlerVoiceTool(
         refs = res.refs
         break
       }
+      case 'subscribe_task_call': {
+        const label = asString(args.label) ?? '当前任务完成汇报'
+        const sessionId = asString(args.sessionId) ?? ctx.target.sessionId
+        const worktreeId = asString(args.worktreeId) ?? ctx.target.worktreeId
+        const sub = await ctx.subscribeTaskCall?.({ label, sessionId, worktreeId })
+        payload = { ok: true, subscription: sub ?? { label, sessionId, worktreeId } }
+        summary = `已登记任务「${label}」完成后总机主动致电`
+        break
+      }
       case 'end_voice_call': {
         shouldEndCall = true
         payload = {

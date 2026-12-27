@@ -65,7 +65,7 @@ export const BUTLER_VOICE_TOOLS: readonly VoiceToolDefinition[] = [
   {
     name: 'act_on_item',
     description:
-      '直接替老板处理待办事项：口头回复评论、标记完成/取消、延后提醒（snooze）或新建事项。老板意图明确时直接执行，无需机械复述。',
+      '直接替老板处理待办事项：口头回复评论、标记完成/取消、延后提醒并登记准点回拨（snooze，例如老板说“半小时后再打”）或新建事项。老板意图明确时直接执行，无需机械复述。',
     parameters: {
       type: 'object',
       properties: {
@@ -151,6 +151,20 @@ export const BUTLER_VOICE_TOOLS: readonly VoiceToolDefinition[] = [
     }
   },
   {
+    name: 'subscribe_task_call',
+    description:
+      '当老板明确表示“这个跑完打给我”或预约某项普通任务完成后主动致电汇报时调用，将该任务加入总机 P0 急报白名单。',
+    parameters: {
+      type: 'object',
+      properties: {
+        label: { type: 'string', description: '任务简短说明，来电时作为开场汇报主题' },
+        sessionId: { type: 'string', description: '可选目标会话 ID，默认当前会话' },
+        worktreeId: { type: 'string', description: '可选目标工作区 ID，默认当前工作区' }
+      },
+      required: ['label']
+    }
+  },
+  {
     name: 'end_voice_call',
     description:
       '当老板明确表示要结束通话（如“行先这样”“挂了吧”“没事了”）时调用：先简短道别，调用后客户端将在播报排空后优雅挂断并自动回写纪要。',
@@ -166,7 +180,8 @@ export const BUTLER_VOICE_TOOLS: readonly VoiceToolDefinition[] = [
 const MUTATING_TOOLS = new Set<string>([
   'act_on_item',
   'dispatch_background_research',
-  'send_to_main_agent'
+  'send_to_main_agent',
+  'subscribe_task_call'
 ])
 
 export function isMutatingToolCall(toolName: string, args: Record<string, unknown>): boolean {

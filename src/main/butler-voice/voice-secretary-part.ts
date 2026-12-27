@@ -4,9 +4,13 @@ import type {
   ButlerVoiceCallSummaryResult,
   ButlerVoiceClientSessionAuth,
   ButlerVoiceGatewayConfigStatus,
+  ButlerVoiceHandoffPayload,
+  ButlerVoiceIncomingCallEvent,
+  ButlerVoiceMissedCallCard,
   ButlerVoiceRuntimeEvent,
   ButlerVoiceSessionBrief,
   ButlerVoiceSessionTarget,
+  ButlerVoiceSwitchboardConfig,
   ButlerVoiceToolExecuteResult,
   ButlerVoiceToolExecutionRecord,
   ButlerVoiceTranscriptTurn
@@ -19,7 +23,9 @@ import {
   resolveButlerVoiceClientAuth,
   saveButlerVoiceConfig
 } from './gateway-config-store'
+import { VoiceHandoffRegistry, type HandoffInitiateInput } from './handoff-registry'
 import type { ButlerVoiceRuntimeHost } from './runtime-host-contract'
+import { ButlerVoiceSwitchboard, type SwitchboardNotificationInput } from './switchboard'
 import { executeButlerVoiceTool } from './tool-router'
 
 type ActiveCallRecord = {
@@ -34,14 +40,31 @@ type EventListener = (event: ButlerVoiceRuntimeEvent) => void
 /**
  * Isolated runtime part for Butler Voice Secretary:
  * owns gateway config, layered session brief generation, real-time tool execution,
- * active call registry for async HTTP context injection, companion card event streaming,
- * and zero-click automatic post-call wrap-up.
+ * active call registry for async HTTP context injection, Secretary Switchboard P0 routing,
+ * cross-device handoff, companion card event streaming, and zero-click automatic post-call wrap-up.
  */
 export class VoiceSecretaryPart {
   private readonly activeCalls = new Map<string, ActiveCallRecord>()
   private readonly eventListeners = new Set<EventListener>()
+  private readonly switchboard: ButlerVoiceSwitchboard
+  private readonly handoffs = new VoiceHandoffRegistry()
 
-  constructor(private readonly host: ButlerVoiceRuntimeHost) {}
+  constructor(private readonly host: ButlerVoiceRuntimeHost) {
+    this.switchboard = new ButlerVoiceSwitchboard({
+      host,
+      emitEvent: (event) => this.emitEvent(event),
+      getActiveCall: () => {
+        for (const active of this.activeCalls.values()) {
+          return active
+        }
+        return null
+      }
+    })
+  }
+
+  onMobileNotification(event: SwitchboardNotificationInput): void {
+    void this.switchboard.handleNotification(event).catch(() => undefined)
+  }
 
   getConfig(): Promise<ButlerVoiceGatewayConfigStatus> {
     return getButlerVoiceConfigStatus()
@@ -85,6 +108,57 @@ export class VoiceSecretaryPart {
     return status
   }
 
+  getSwitchboardConfig(): Promise<ButlerVoiceSwitchboardConfig> {
+    return this.switchboard.getConfig()
+  }
+
+  saveSwitchboardConfig(
+    patch: Partial<ButlerVoiceSwitchboardConfig>
+  ): Promise<ButlerVoiceSwitchboardConfig> {
+    return this.switchboard.saveConfig(patch)
+  }
+
+  answerIncomingCall(callId: string): ButlerVoiceIncomingCallEvent | null {
+    return this.switchboard.answerIncomingCall(callId)
+  }
+
+  declineIncomingCall(callId: string): ButlerVoiceMissedCallCard | null {
+    return this.switchboard.declineIncomingCall(callId)
+  }
+
+  subscribeTaskCall(input: {
+    label: string
+    sessionId?: string
+    worktreeId?: string
+    attentionKey?: string
+  }): Promise<{ id: string; label: string }> {
+    return this.switchboard.subscribeTaskCall(input)
+  }
+
+  initiateHandoff(input: HandoffInitiateInput): ButlerVoiceHandoffPayload {
+    const payload = this.handoffs.initiate(input)
+    this.emitEvent({ type: 'handoff-offered', handoff: payload })
+    return payload
+  }
+
+  claimHandoff(
+    handoffId: string,
+    claimedBy: 'desktop' | 'mobile'
+  ): ButlerVoiceHandoffPayload | null {
+    const payload = this.handoffs.claim(handoffId)
+    if (!payload) {
+      return null
+    }
+    this.activeCalls.set(payload.callId, {
+      callId: payload.callId,
+      voiceSessionId: payload.voiceSessionId,
+      target: payload.target,
+      registeredAt: Date.now()
+    })
+    this.emitEvent({ type: 'handoff-claimed', handoffId, claimedBy })
+    return payload
+  }
+
   getClientSessionAuth(): Promise<ButlerVoiceClientSessionAuth> {
     return resolveButlerVoiceClientAuth()
   }
@@ -120,7 +194,9 @@ export class VoiceSecretaryPart {
       callId: params.callId,
       voiceSessionId,
       target: params.target,
-      emitEvent: (event) => this.emitEvent(event)
+      emitEvent: (event) => this.emitEvent(event),
+      scheduleCallback: (input) => this.switchboard.scheduleCallback(input),
+      subscribeTaskCall: (input) => this.switchboard.subscribeTaskCall(input)
     })
   }
 

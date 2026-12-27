@@ -1,0 +1,169 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import {
+  DEFAULT_SWITCHBOARD_CONFIG,
+  type ButlerVoiceScheduledCallback,
+  type ButlerVoiceSwitchboardConfig
+} from '../../packages/butler-voice/src'
+
+export type SubscribedTaskCall = {
+  id: string
+  label: string
+  sessionId?: string
+  worktreeId?: string
+  attentionKey?: string
+  createdAt: number
+}
+
+export type PersistedSwitchboardState = {
+  config: ButlerVoiceSwitchboardConfig
+  scheduledCallbacks: ButlerVoiceScheduledCallback[]
+  subscribedTasks: SubscribedTaskCall[]
+}
+
+export function defaultSwitchboardStatePath(): string {
+  return join(homedir(), '.orca', 'butler-voice-switchboard.json')
+}
+
+function defaultState(): PersistedSwitchboardState {
+  return {
+    config: { ...DEFAULT_SWITCHBOARD_CONFIG },
+    scheduledCallbacks: [],
+    subscribedTasks: []
+  }
+}
+
+function readNumber(record: Record<string, unknown>, key: string, fallback: number): number {
+  const val = record[key]
+  return typeof val === 'number' && Number.isFinite(val) ? val : fallback
+}
+
+function normalizeConfig(raw: unknown): ButlerVoiceSwitchboardConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_SWITCHBOARD_CONFIG }
+  }
+  const obj = Object.fromEntries(Object.entries(raw))
+  return {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_SWITCHBOARD_CONFIG.enabled,
+    awayMinMs: Math.max(0, readNumber(obj, 'awayMinMs', DEFAULT_SWITCHBOARD_CONFIG.awayMinMs)),
+    aggregationWindowMs: Math.max(
+      0,
+      readNumber(obj, 'aggregationWindowMs', DEFAULT_SWITCHBOARD_CONFIG.aggregationWindowMs)
+    ),
+    ringTimeoutMs: Math.max(
+      1_000,
+      readNumber(obj, 'ringTimeoutMs', DEFAULT_SWITCHBOARD_CONFIG.ringTimeoutMs)
+    ),
+    dndStartHour: Math.min(
+      23,
+      Math.max(
+        0,
+        Math.round(readNumber(obj, 'dndStartHour', DEFAULT_SWITCHBOARD_CONFIG.dndStartHour))
+      )
+    ),
+    dndEndHour: Math.min(
+      23,
+      Math.max(0, Math.round(readNumber(obj, 'dndEndHour', DEFAULT_SWITCHBOARD_CONFIG.dndEndHour)))
+    ),
+    dndEndMinute: Math.min(
+      59,
+      Math.max(
+        0,
+        Math.round(readNumber(obj, 'dndEndMinute', DEFAULT_SWITCHBOARD_CONFIG.dndEndMinute))
+      )
+    ),
+    silenceTimeoutMs: Math.max(
+      0,
+      readNumber(obj, 'silenceTimeoutMs', DEFAULT_SWITCHBOARD_CONFIG.silenceTimeoutMs)
+    ),
+    silenceConfirmMs: Math.max(
+      1_000,
+      readNumber(obj, 'silenceConfirmMs', DEFAULT_SWITCHBOARD_CONFIG.silenceConfirmMs)
+    )
+  }
+}
+
+function parseCallbackList(raw: unknown): ButlerVoiceScheduledCallback[] {
+  if (!Array.isArray(raw)) {
+    return []
+  }
+  const out: ButlerVoiceScheduledCallback[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      continue
+    }
+    const obj = Object.fromEntries(Object.entries(entry))
+    if (
+      typeof obj.id !== 'string' ||
+      typeof obj.title !== 'string' ||
+      typeof obj.fireAt !== 'number'
+    ) {
+      continue
+    }
+    out.push({
+      id: obj.id,
+      ...(typeof obj.itemUid === 'string' ? { itemUid: obj.itemUid } : {}),
+      ...(typeof obj.itemRef === 'string' ? { itemRef: obj.itemRef } : {}),
+      ...(typeof obj.botId === 'string' ? { botId: obj.botId } : {}),
+      title: obj.title,
+      reason: typeof obj.reason === 'string' ? obj.reason : '',
+      fireAt: obj.fireAt,
+      createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now()
+    })
+  }
+  return out
+}
+
+function parseSubscribedList(raw: unknown): SubscribedTaskCall[] {
+  if (!Array.isArray(raw)) {
+    return []
+  }
+  const out: SubscribedTaskCall[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      continue
+    }
+    const obj = Object.fromEntries(Object.entries(entry))
+    if (typeof obj.id !== 'string' || typeof obj.label !== 'string') {
+      continue
+    }
+    out.push({
+      id: obj.id,
+      label: obj.label,
+      ...(typeof obj.sessionId === 'string' ? { sessionId: obj.sessionId } : {}),
+      ...(typeof obj.worktreeId === 'string' ? { worktreeId: obj.worktreeId } : {}),
+      ...(typeof obj.attentionKey === 'string' ? { attentionKey: obj.attentionKey } : {}),
+      createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now()
+    })
+  }
+  return out
+}
+
+export async function loadSwitchboardState(
+  filePath = defaultSwitchboardStatePath()
+): Promise<PersistedSwitchboardState> {
+  try {
+    const raw = await readFile(filePath, 'utf8')
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return defaultState()
+    }
+    const obj = Object.fromEntries(Object.entries(parsed))
+    return {
+      config: normalizeConfig(obj.config),
+      scheduledCallbacks: parseCallbackList(obj.scheduledCallbacks),
+      subscribedTasks: parseSubscribedList(obj.subscribedTasks)
+    }
+  } catch {
+    return defaultState()
+  }
+}
+
+export async function saveSwitchboardState(
+  state: PersistedSwitchboardState,
+  filePath = defaultSwitchboardStatePath()
+): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true })
+  await writeFile(filePath, JSON.stringify(state, null, 2), 'utf8')
+}
