@@ -28,8 +28,9 @@ function rollbackFailedAnswer(callId: string, message: string): void {
   OrcaVoiceCall?.endCall(callId)
   OrcaVoiceCall?.setCallAudioActive(false)
   OrcaVoiceCall?.clearPendingIncomingCall?.(callId)
+  const currentIncoming = getMobileVoiceSnapshot().incomingCall
   emitMobileVoiceSnapshot({
-    incomingCall: null,
+    ...(currentIncoming?.callId === callId ? { incomingCall: null } : {}),
     phase: 'error',
     errorMessage: message
   })
@@ -73,9 +74,17 @@ export async function runAnswerMobileIncomingCall(params: {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RPC butlerVoice.answerIncomingCall returns ButlerVoiceIncomingCallEvent | null.
     const answered = raw as ButlerVoiceIncomingCallEvent | null
     const nativePending = parseNativeIncomingCall(OrcaVoiceCall?.getPendingIncomingCall?.())?.call
-    const call = answered ?? fallbackCall ?? nativePending ?? getMobileVoiceSnapshot().incomingCall
+    const snapshotIncoming = getMobileVoiceSnapshot().incomingCall
+    const matchingFallback = fallbackCall?.callId === callId ? fallbackCall : null
+    const matchingNativePending = nativePending?.callId === callId ? nativePending : null
+    const matchingSnapshotIncoming = snapshotIncoming?.callId === callId ? snapshotIncoming : null
+    const call = answered ?? matchingFallback ?? matchingNativePending ?? matchingSnapshotIncoming
     OrcaVoiceCall?.clearPendingIncomingCall?.(callId)
-    emitMobileVoiceSnapshot({ incomingCall: null, missedCallCard: null })
+    if (snapshotIncoming?.callId === callId) {
+      emitMobileVoiceSnapshot({ incomingCall: null, missedCallCard: null })
+    } else if (call) {
+      emitMobileVoiceSnapshot({ missedCallCard: null })
+    }
     if (!call) {
       rollbackFailedAnswer(
         callId,

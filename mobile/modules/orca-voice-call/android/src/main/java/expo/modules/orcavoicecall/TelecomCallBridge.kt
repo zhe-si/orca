@@ -113,6 +113,9 @@ class TelecomCallBridge(
   private var activeCallId: String? = null
 
   @Volatile
+  private var answeringCallId: String? = null
+
+  @Volatile
   private var answeredCallId: String? = null
 
   @Volatile
@@ -121,6 +124,7 @@ class TelecomCallBridge(
   @Volatile
   private var activeCallScope: CallControlScope? = null
 
+  @Volatile
   private var callTerminatedSignal: CompletableDeferred<Unit>? = null
   private var ringTimeoutRunnable: Runnable? = null
 
@@ -130,7 +134,8 @@ class TelecomCallBridge(
     VoiceCallEventHub.onActivityDecline = { callId -> declineCall(callId) }
   }
 
-  fun hasActiveCall(): Boolean = activeCallId != null || answeredCallId != null
+  fun hasActiveCall(): Boolean =
+    activeCallId != null || answeredCallId != null || answeringCallId != null
 
   fun registerTelecom(): Boolean {
     if (telecomRegistered) {
@@ -156,6 +161,7 @@ class TelecomCallBridge(
       return false
     }
     activeCallId = callId
+    answeringCallId = null
     canceledCallId = null
     registerTelecom()
     postFullScreenIncomingNotification(callId, callerName, headline)
@@ -172,14 +178,20 @@ class TelecomCallBridge(
       val doneSignal = CompletableDeferred<Unit>()
       callTerminatedSignal = doneSignal
       scope.launch {
+        var myScope: CallControlScope? = null
         try {
           callsManager.addCall(
             callAttributes = attributes,
             onAnswer = { _ ->
-              onAnsweredInternal(callId)
+              if (canceledCallId != callId && (activeCallId == callId || answeringCallId == callId)) {
+                onAnsweredInternal(callId)
+              }
             },
             onDisconnect = { _ ->
-              if (canceledCallId != callId) {
+              if (
+                canceledCallId != callId &&
+                (activeCallId == callId || answeredCallId == callId || answeringCallId == callId)
+              ) {
                 onDisconnectedInternal(callId, "headset_or_telecom")
               }
               doneSignal.complete(Unit)
@@ -191,7 +203,10 @@ class TelecomCallBridge(
               // Keep call alive cleanly without dropping audio route.
             }
           ) {
-            activeCallScope = this
+            myScope = this
+            if (activeCallId == callId && canceledCallId != callId) {
+              activeCallScope = this
+            }
             // CallControlScope implements CoroutineScope; block itself is non-suspend in core-telecom 1.0.0.
             launch {
               doneSignal.await()
@@ -200,7 +215,12 @@ class TelecomCallBridge(
         } catch (e: Exception) {
           Log.w(TAG, "core-telecom addCall fell back to FullScreenIntent: ${e.message}")
         } finally {
-          activeCallScope = null
+          if (myScope != null && activeCallScope === myScope) {
+            activeCallScope = null
+          }
+          if (callTerminatedSignal === doneSignal) {
+            callTerminatedSignal = null
+          }
         }
       }
     }
@@ -209,10 +229,10 @@ class TelecomCallBridge(
 
   /**
    * Stops an unanswered incoming ring when canceled/superseded/answered on another device.
-   * Crucially ignores any cancel echo for a call already answered locally (`answeredCallId == callId`).
+   * Crucially ignores any cancel echo for a call already answered or being answered locally.
    */
   fun cancelIncomingRing(callId: String, reason: String) {
-    if (answeredCallId == callId) {
+    if (answeredCallId == callId || answeringCallId == callId) {
       return
     }
     if (activeCallId != callId) {
@@ -230,6 +250,10 @@ class TelecomCallBridge(
     canceledCallId = callId
     cancelRingNotificationAndTimeout()
     val control = activeCallScope
+    val signal = callTerminatedSignal
+    activeCallScope = null
+    callTerminatedSignal = null
+    activeCallId = null
     if (control != null) {
       scope.launch {
         try {
@@ -241,12 +265,11 @@ class TelecomCallBridge(
           control.disconnect(DisconnectCause(cause))
         } catch (_: Exception) {
         }
-        callTerminatedSignal?.complete(Unit)
+        signal?.complete(Unit)
       }
     } else {
-      callTerminatedSignal?.complete(Unit)
+      signal?.complete(Unit)
     }
-    activeCallId = null
     VoiceCallEventHub.clearPendingIncomingCall(callId)
     VoiceCallEventHub.emit(
       "onIncomingCallCanceled",
@@ -258,6 +281,8 @@ class TelecomCallBridge(
     if (activeCallId != callId) {
       return false
     }
+    answeringCallId = callId
+    VoiceCallEventHub.markPendingCallAnswered(callId)
     cancelRingNotificationAndTimeout()
     val control = activeCallScope
     if (control != null) {
@@ -266,7 +291,9 @@ class TelecomCallBridge(
           control.answer(CallAttributesCompat.CALL_TYPE_AUDIO_CALL)
         } catch (_: Exception) {
         }
-        onAnsweredInternal(callId)
+        if (answeringCallId == callId || activeCallId == callId) {
+          onAnsweredInternal(callId)
+        }
       }
     } else {
       onAnsweredInternal(callId)
@@ -281,20 +308,26 @@ class TelecomCallBridge(
     canceledCallId = callId
     cancelRingNotificationAndTimeout()
     val control = activeCallScope
+    val signal = callTerminatedSignal
+    activeCallScope = null
+    callTerminatedSignal = null
+    activeCallId = null
+    if (answeringCallId == callId) {
+      answeringCallId = null
+    }
+    if (answeredCallId == callId) {
+      answeredCallId = null
+    }
     if (control != null) {
       scope.launch {
         try {
           control.disconnect(DisconnectCause(DisconnectCause.REJECTED))
         } catch (_: Exception) {
         }
-        callTerminatedSignal?.complete(Unit)
+        signal?.complete(Unit)
       }
     } else {
-      callTerminatedSignal?.complete(Unit)
-    }
-    activeCallId = null
-    if (answeredCallId == callId) {
-      answeredCallId = null
+      signal?.complete(Unit)
     }
     VoiceCallEventHub.clearPendingIncomingCall(callId)
     routeGuard.setCallAudioActive(false)
@@ -310,16 +343,22 @@ class TelecomCallBridge(
     canceledCallId = callId
     cancelRingNotificationAndTimeout()
     val control = activeCallScope
+    val signal = callTerminatedSignal
+    activeCallScope = null
+    callTerminatedSignal = null
+    if (answeringCallId == callId) {
+      answeringCallId = null
+    }
     if (control != null) {
       scope.launch {
         try {
           control.disconnect(DisconnectCause(DisconnectCause.LOCAL))
         } catch (_: Exception) {
         }
-        callTerminatedSignal?.complete(Unit)
+        signal?.complete(Unit)
       }
     } else {
-      callTerminatedSignal?.complete(Unit)
+      signal?.complete(Unit)
     }
     onDisconnectedInternal(callId, "local_end")
     return true
@@ -330,6 +369,9 @@ class TelecomCallBridge(
       return
     }
     answeredCallId = callId
+    if (answeringCallId == callId) {
+      answeringCallId = null
+    }
     cancelRingNotificationAndTimeout()
     VoiceCallEventHub.markPendingCallAnswered(callId)
     routeGuard.setCallAudioActive(true)
@@ -338,21 +380,28 @@ class TelecomCallBridge(
   }
 
   private fun onDisconnectedInternal(callId: String, reason: String) {
-    cancelRingNotificationAndTimeout()
-    activeCallId = null
+    if (activeCallId == callId) {
+      activeCallId = null
+    }
+    if (answeringCallId == callId) {
+      answeringCallId = null
+    }
     if (answeredCallId == callId) {
       answeredCallId = null
     }
+    if (activeCallId == null) {
+      cancelRingNotificationAndTimeout()
+      routeGuard.setCallAudioActive(false)
+      VoiceCallSignalingService.setInCall(context, false)
+    }
     VoiceCallEventHub.clearPendingIncomingCall(callId)
-    routeGuard.setCallAudioActive(false)
-    VoiceCallSignalingService.setInCall(context, false)
     VoiceCallEventHub.emit("onCallDisconnected", mapOf("callId" to callId, "reason" to reason))
   }
 
   private fun armRingTimeout(callId: String, timeoutMs: Long) {
     ringTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
     val runnable = Runnable {
-      if (activeCallId == callId && answeredCallId != callId) {
+      if (activeCallId == callId && answeredCallId != callId && answeringCallId != callId) {
         declineCall(callId)
       }
     }
