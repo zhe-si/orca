@@ -68,14 +68,14 @@ describe('orca voice CLI handlers', () => {
           status: 'scheduled',
           callId: 'cb_1',
           callbackId: 'cb_1',
-          scheduledForMs: Date.now() + 60_000,
+          scheduledForMs: 1_735_344_060_000,
           signalingClientCount: 1,
           rpcSubscriberCount: 0,
           connectedDevices: [
             {
               id: 'sig_1',
               remoteAddress: '10.66.66.4',
-              connectedAt: Date.now(),
+              connectedAt: 1_735_344_000_000,
               deviceName: 'OnePlus PJZ110'
             }
           ]
@@ -99,5 +99,51 @@ describe('orca voice CLI handlers', () => {
     expect(process.exitCode).toBeUndefined()
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Scheduled callback (cb_1)'))
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('OnePlus PJZ110 (10.66.66.4)'))
+  })
+
+  it('rejects bare value flags such as --delay-sec without a number instead of dialing immediately', async () => {
+    const callMock = vi.fn()
+    const makeCtx = (flags: Map<string, string | boolean>): HandlerContext => ({
+      flags,
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: narrow test stub providing only client.call.
+      client: { call: callMock } as unknown as HandlerContext['client'],
+      cwd: process.cwd(),
+      json: true
+    })
+
+    await expect(
+      VOICE_HANDLERS['voice call'](
+        makeCtx(
+          new Map<string, string | boolean>([
+            ['title', '提醒'],
+            ['delay-sec', true]
+          ])
+        )
+      )
+    ).rejects.toThrow(/--delay-sec requires a non-empty value/)
+
+    await expect(
+      VOICE_HANDLERS['voice call'](
+        makeCtx(
+          new Map<string, string | boolean>([
+            ['title', '提醒'],
+            ['delay-sec', '']
+          ])
+        )
+      )
+    ).rejects.toThrow(/--delay-sec requires a non-empty value/)
+
+    await expect(
+      VOICE_HANDLERS['voice call'](
+        makeCtx(
+          new Map<string, string | boolean>([
+            ['title', '提醒'],
+            ['message', true]
+          ])
+        )
+      )
+    ).rejects.toThrow(/--message requires a non-empty value/)
+
+    expect(callMock).not.toHaveBeenCalled()
   })
 })

@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
@@ -179,10 +180,48 @@ export async function loadSwitchboardState(
   }
 }
 
-export async function saveSwitchboardState(
+const writeQueues = new Map<string, Promise<void>>()
+
+async function atomicWriteJson(filePath: string, payload: string): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true })
+  const tmpPath = `${filePath}.${randomUUID().slice(0, 8)}.tmp`
+  try {
+    await writeFile(tmpPath, payload, 'utf8')
+    try {
+      await rename(tmpPath, filePath)
+    } catch (renameErr) {
+      const code =
+        renameErr && typeof renameErr === 'object' && 'code' in renameErr ? renameErr.code : ''
+      if (code === 'EPERM' || code === 'EBUSY') {
+        await writeFile(filePath, payload, 'utf8')
+        await unlink(tmpPath).catch(() => undefined)
+      } else {
+        throw renameErr
+      }
+    }
+  } catch (error) {
+    await unlink(tmpPath).catch(() => undefined)
+    throw error
+  }
+}
+
+export function saveSwitchboardState(
   state: PersistedSwitchboardState,
   filePath = defaultSwitchboardStatePath()
 ): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true })
-  await writeFile(filePath, JSON.stringify(state, null, 2), 'utf8')
+  const payload = JSON.stringify(state, null, 2)
+  const previous = writeQueues.get(filePath) ?? Promise.resolve()
+  const next = previous.catch(() => undefined).then(() => atomicWriteJson(filePath, payload))
+  writeQueues.set(filePath, next)
+  const cleanup = (): void => {
+    if (writeQueues.get(filePath) === next) {
+      writeQueues.delete(filePath)
+    }
+  }
+  next.then(cleanup, cleanup)
+  return next
+}
+
+export async function flushSwitchboardStateWrites(): Promise<void> {
+  await Promise.allSettled(Array.from(writeQueues.values()))
 }

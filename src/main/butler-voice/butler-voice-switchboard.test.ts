@@ -8,6 +8,7 @@ import { VoiceHandoffRegistry } from './handoff-registry'
 import type { ButlerVoiceBotItemSummary, ButlerVoiceRuntimeHost } from './runtime-host-contract'
 import { ButlerVoiceSignalingServer, validateSignalingUrl } from './signaling-server'
 import { ButlerVoiceSwitchboard, isInDndWindow } from './switchboard'
+import { flushSwitchboardStateWrites } from './switchboard-store'
 import { executeButlerVoiceTool } from './tool-router'
 import { VoiceSecretaryPart } from './voice-secretary-part'
 
@@ -15,6 +16,7 @@ const tempDirs: string[] = []
 
 afterEach(async () => {
   vi.useRealTimers()
+  await flushSwitchboardStateWrites()
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!
     await rm(dir, { recursive: true, force: true })

@@ -38,6 +38,17 @@ export type VoiceCallSignalingStateSnapshot = {
   connectedAtMs: number
 }
 
+export type PendingIncomingCallSnapshot = {
+  callId: string
+  callerName: string
+  headline: string
+  greeting: string
+  ringTimeoutMs: number
+  targetJson: string
+  answered: boolean
+  createdAtMs: number
+}
+
 export type OrcaVoiceCallNativeModule = {
   registerTelecom(): boolean
   presentIncomingCall(
@@ -52,6 +63,8 @@ export type OrcaVoiceCallNativeModule = {
   startSignalingService(config: VoiceCallSignalingConfig): boolean
   stopSignalingService(): boolean
   getSignalingState?: () => VoiceCallSignalingStateSnapshot
+  getPendingIncomingCall?: () => PendingIncomingCallSnapshot | null
+  clearPendingIncomingCall?: (callId: string) => boolean
   setCallAudioActive(active: boolean): boolean
   allowSpeakerphoneOverride(allow: boolean): boolean
   getAudioRouteState(): AudioRouteState

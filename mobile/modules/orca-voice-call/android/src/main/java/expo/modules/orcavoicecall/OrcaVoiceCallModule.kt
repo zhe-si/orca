@@ -15,6 +15,13 @@ class OrcaVoiceCallModule : Module() {
 
   private fun ensureControllers(): Pair<AudioRouteGuard, TelecomCallBridge>? {
     val ctx = appContext.reactContext?.applicationContext ?: return null
+    val existingBridge = telecomBridge ?: TelecomCallBridge.peekSharedInstance()?.also {
+      telecomBridge = it
+      routeGuard = it.routeGuard
+    }
+    if (existingBridge != null) {
+      return existingBridge.routeGuard to existingBridge
+    }
     val guard = routeGuard ?: AudioRouteGuard(
       context = ctx,
       onAntiSpeakerphoneTriggered = { reason, deviceName ->
@@ -33,7 +40,7 @@ class OrcaVoiceCallModule : Module() {
       it.start()
       routeGuard = it
     }
-    val bridge = telecomBridge ?: TelecomCallBridge(ctx, guard).also {
+    val bridge = TelecomCallBridge(ctx, guard).also {
       telecomBridge = it
     }
     return guard to bridge
@@ -49,7 +56,11 @@ class OrcaVoiceCallModule : Module() {
 
     OnDestroy {
       VoiceCallEventHub.unregister(hubListener)
-      routeGuard?.stop()
+      val bridge = telecomBridge
+      if (bridge == null || !bridge.hasActiveCall()) {
+        TelecomCallBridge.clearSharedInstance(bridge)
+        routeGuard?.stop()
+      }
       routeGuard = null
       telecomBridge = null
     }
@@ -99,6 +110,15 @@ class OrcaVoiceCallModule : Module() {
       VoiceCallSignalingService.currentStateSnapshot
     }
 
+    Function("getPendingIncomingCall") {
+      VoiceCallEventHub.pendingIncomingCall
+    }
+
+    Function("clearPendingIncomingCall") { callId: String ->
+      VoiceCallEventHub.clearPendingIncomingCall(callId)
+      true
+    }
+
     Function("stopSignalingService") {
       val ctx = appContext.reactContext?.applicationContext ?: return@Function false
       VoiceCallSignalingService.stop(ctx)
@@ -142,6 +162,7 @@ class OrcaVoiceCallModule : Module() {
     Events(
       "onIncomingCall",
       "onIncomingCallAnswered",
+      "onIncomingCallCanceled",
       "onIncomingCallDeclined",
       "onCallDisconnected",
       "onAudioRouteGuarded",

@@ -5,9 +5,14 @@ import { join } from 'node:path'
 import WebSocket from 'ws'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ButlerVoiceRuntimeEvent } from '../../packages/butler-voice/src'
-import type { ButlerVoiceRuntimeHost } from './runtime-host-contract'
+import type { ButlerVoiceBotItemSummary, ButlerVoiceRuntimeHost } from './runtime-host-contract'
 import { ButlerVoiceSignalingServer, discoverSignalingHosts } from './signaling-server'
 import { ButlerVoiceSwitchboard } from './switchboard'
+import {
+  flushSwitchboardStateWrites,
+  loadSwitchboardState,
+  saveSwitchboardState
+} from './switchboard-store'
 import { executeButlerVoiceTool } from './tool-router'
 import { VoiceSecretaryPart } from './voice-secretary-part'
 
@@ -15,13 +20,17 @@ const tempDirs: string[] = []
 
 afterEach(async () => {
   vi.useRealTimers()
+  await flushSwitchboardStateWrites()
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!
     await rm(dir, { recursive: true, force: true })
   }
 })
 
-function makeHost(isDesktopAway?: () => boolean | undefined): ButlerVoiceRuntimeHost {
+function makeHost(
+  isDesktopAway?: () => boolean | undefined,
+  items: ButlerVoiceBotItemSummary[] = []
+): ButlerVoiceRuntimeHost {
   return {
     getSettingsAccess: () => null,
     ...(isDesktopAway ? { isDesktopAway } : {}),
@@ -34,8 +43,10 @@ function makeHost(isDesktopAway?: () => boolean | undefined): ButlerVoiceRuntime
     listArtifacts: async () => [],
     readFileChunk: async () => ({ content: '' }),
     readFilePreview: async () => ({ content: '' }),
-    listBotItems: async () => [],
-    getBotItem: async () => null,
+    listBotItems: async () => items,
+    getBotItem: async (ref) =>
+      items.find((item) => item.uid === ref || String(item.number) === ref.replace(/^#/, '')) ??
+      null,
     getBotItemEvents: async () => [],
     addBotItem: async () => ({ uid: 'new', number: 1 }),
     commentBotItem: async () => ({ eventId: 1 }),
@@ -78,7 +89,10 @@ describe('ButlerVoiceSwitchboard.placeOutboundCall explicit calling & persisted 
     const at0053 = localTime(0, 53)
 
     const sb = new ButlerVoiceSwitchboard({
-      host: makeHost(() => false),
+      host: makeHost(
+        () => false,
+        [{ uid: 'item-same-1', number: 1, title: '新提醒', status: 'needs_you', lastEventId: 1 }]
+      ),
       emitEvent: (ev) => events.push(ev),
       getActiveCall: () => null,
       getDeliverySnapshot: () => ({
@@ -132,7 +146,10 @@ describe('ButlerVoiceSwitchboard.placeOutboundCall explicit calling & persisted 
     const events: ButlerVoiceRuntimeEvent[] = []
 
     const sb = new ButlerVoiceSwitchboard({
-      host: makeHost(() => false),
+      host: makeHost(
+        () => false,
+        [{ uid: 'item-same-1', number: 1, title: '新提醒', status: 'needs_you', lastEventId: 1 }]
+      ),
       emitEvent: (ev) => events.push(ev),
       getActiveCall: () => null,
       getDeliverySnapshot: () => ({
@@ -154,7 +171,7 @@ describe('ButlerVoiceSwitchboard.placeOutboundCall explicit calling & persisted 
     expect(receipt.callId).toBe('')
     expect(receipt.signalingClientCount).toBe(0)
     expect(receipt.rpcSubscriberCount).toBe(0)
-    expect(receipt.error).toContain('signaling=0')
+    expect(receipt.error).toContain('当前没有手机连上秘书来电通道')
     expect(events).toHaveLength(0)
     sb.dispose()
   })
@@ -165,7 +182,10 @@ describe('ButlerVoiceSwitchboard.placeOutboundCall explicit calling & persisted 
     const events: ButlerVoiceRuntimeEvent[] = []
 
     const sb = new ButlerVoiceSwitchboard({
-      host: makeHost(() => false),
+      host: makeHost(
+        () => false,
+        [{ uid: 'item-same-1', number: 1, title: '新提醒', status: 'needs_you', lastEventId: 1 }]
+      ),
       emitEvent: (ev) => events.push(ev),
       getActiveCall: () => null,
       getDeliverySnapshot: () => ({
@@ -184,7 +204,7 @@ describe('ButlerVoiceSwitchboard.placeOutboundCall explicit calling & persisted 
 
     expect(receipt.ok).toBe(true)
     expect(receipt.status).toBe('ringing')
-    expect(receipt.warning).toContain('原生后台保活信令连接数为 0')
+    expect(receipt.warning).toContain('后台来电保活尚未连接')
     expect(events.filter((e) => e.type === 'incoming-call')).toHaveLength(1)
     sb.dispose()
   })
@@ -263,7 +283,10 @@ describe('ButlerVoiceSwitchboard.placeOutboundCall explicit calling & persisted 
     const dir = await mkdtemp(join(tmpdir(), 'orca-outbound-tool-'))
     tempDirs.push(dir)
     const sb = new ButlerVoiceSwitchboard({
-      host: makeHost(() => false),
+      host: makeHost(
+        () => false,
+        [{ uid: 'item-same-1', number: 1, title: '新提醒', status: 'needs_you', lastEventId: 1 }]
+      ),
       emitEvent: () => undefined,
       getActiveCall: () => null,
       getDeliverySnapshot: () => ({
@@ -292,7 +315,205 @@ describe('ButlerVoiceSwitchboard.placeOutboundCall explicit calling & persisted 
     expect(res.record.mutated).toBe(true)
     expect(res.output).toContain('"status":"scheduled"')
     expect(sb.listScheduledCallbacks()).toHaveLength(1)
+
+    // Absurd delay (>24.85 days) is clamped to 7 days max to prevent 32-bit setTimeout overflow.
+    const clampedRes = await executeButlerVoiceTool(
+      'tc_cb_clamp',
+      'schedule_callback',
+      JSON.stringify({ title: '超长延迟上限验证', delaySeconds: 99_999_999 }),
+      {
+        host: makeHost(),
+        callId: 'c_live',
+        target: { sessionId: 's_1' },
+        emitEvent: () => undefined,
+        placeOutboundCall: (input) => sb.placeOutboundCall(input)
+      }
+    )
+    expect(clampedRes.ok).toBe(true)
+    const clampedEntry = sb.listScheduledCallbacks().find((c) => c.title === '超长延迟上限验证')
+    expect(clampedEntry).toBeDefined()
+    expect(clampedEntry!.fireAt - localTime(1, 0)).toBe(7 * 24 * 3600 * 1000)
     sb.dispose()
+  })
+
+  it('cancels replaced itemUid timer, guards clock rollback, drops stale callbacks, and retries overdue on 0 devices', async () => {
+    vi.useFakeTimers()
+    const dir = await mkdtemp(join(tmpdir(), 'orca-outbound-robust-'))
+    tempDirs.push(dir)
+    const stateFile = join(dir, 'switchboard.json')
+    let clock = localTime(10, 0)
+    let connected = 1
+    const events: ButlerVoiceRuntimeEvent[] = []
+
+    const sb = new ButlerVoiceSwitchboard({
+      host: makeHost(
+        () => false,
+        [{ uid: 'item-same-1', number: 1, title: '新提醒', status: 'needs_you', lastEventId: 1 }]
+      ),
+      emitEvent: (ev) => events.push(ev),
+      getActiveCall: () => null,
+      getDeliverySnapshot: () => ({
+        signalingClientCount: connected,
+        rpcSubscriberCount: 0,
+        connectedDevices: []
+      }),
+      stateFilePath: stateFile,
+      now: () => clock,
+      overdueStartupDelayMs: 5_000
+    })
+
+    // Schedule two callbacks for the same itemUid: old timer MUST be canceled (never duplicate-ring).
+    await sb.scheduleCallback({
+      itemUid: 'item-same-1',
+      title: '旧提醒',
+      reason: '10s',
+      fireAt: clock + 10_000,
+      bypassDnd: true,
+      bypassDesktopAway: true,
+      bypassSwitchboardDisabled: true
+    })
+    await sb.scheduleCallback({
+      itemUid: 'item-same-1',
+      title: '新提醒',
+      reason: '30s',
+      fireAt: clock + 30_000,
+      bypassDnd: true,
+      bypassDesktopAway: true,
+      bypassSwitchboardDisabled: true
+    })
+
+    // Advance 10s: old timer must NOT fire.
+    clock += 10_000
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(events.filter((e) => e.type === 'incoming-call')).toHaveLength(0)
+
+    // Simulate clock rollback by 15s when the 30s timer wakes up: must re-arm, NOT fire early!
+    clock = localTime(10, 0) + 15_000
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(events.filter((e) => e.type === 'incoming-call')).toHaveLength(0)
+
+    // Now advance real clock past original fireAt (10:00:30): fires cleanly once!
+    clock = localTime(10, 0) + 30_000
+    await vi.advanceTimersByTimeAsync(15_000)
+    const firedCalls = events.filter((e) => e.type === 'incoming-call')
+    expect(firedCalls).toHaveLength(1)
+    if (firedCalls[0].type === 'incoming-call') {
+      expect(firedCalls[0].call.headline).toBe('新提醒')
+    }
+    sb.dispose()
+
+    // Restart recovery: drop callback overdue >30m; keep callback overdue 2m and defer while 0 devices until phone connects.
+    const restartClock = localTime(14, 0)
+    await saveSwitchboardState(
+      {
+        config: {
+          enabled: true,
+          awayMinMs: 120_000,
+          aggregationWindowMs: 0,
+          ringTimeoutMs: 25_000,
+          dndStartHour: 23,
+          dndStartMinute: 0,
+          dndEndHour: 8,
+          dndEndMinute: 30,
+          silenceTimeoutMs: 90_000,
+          silenceConfirmMs: 15_000
+        },
+        scheduledCallbacks: [
+          {
+            id: 'cb_ancient',
+            title: '3小时前过期提醒',
+            reason: 'stale',
+            fireAt: restartClock - 3 * 3600_000,
+            createdAt: restartClock - 4 * 3600_000,
+            bypassDnd: true,
+            bypassDesktopAway: true,
+            bypassSwitchboardDisabled: true
+          },
+          {
+            id: 'cb_grace',
+            title: '2分钟前刚到期提醒',
+            reason: 'within-grace',
+            fireAt: restartClock - 2 * 60_000,
+            createdAt: restartClock - 10 * 60_000,
+            bypassDnd: true,
+            bypassDesktopAway: true,
+            bypassSwitchboardDisabled: true
+          }
+        ],
+        subscribedTasks: []
+      },
+      stateFile
+    )
+
+    clock = restartClock
+    connected = 0
+    const restartEvents: ButlerVoiceRuntimeEvent[] = []
+    const sbRestart = new ButlerVoiceSwitchboard({
+      host: makeHost(() => false),
+      emitEvent: (ev) => restartEvents.push(ev),
+      getActiveCall: () => null,
+      getDeliverySnapshot: () => ({
+        signalingClientCount: connected,
+        rpcSubscriberCount: 0,
+        connectedDevices: []
+      }),
+      stateFilePath: stateFile,
+      now: () => clock,
+      overdueStartupDelayMs: 5_000
+    })
+
+    // Concurrent ensureLoaded() shares single loadPromise without corrupting callbacks.
+    await Promise.all([sbRestart.ensureLoaded(), sbRestart.ensureLoaded()])
+    expect(sbRestart.listScheduledCallbacks().map((c) => c.id)).toEqual(['cb_grace'])
+
+    // 5s startup grace elapses with 0 connected phones -> defers instead of silently dropping!
+    clock += 5_000
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(restartEvents.filter((e) => e.type === 'incoming-call')).toHaveLength(0)
+    expect(sbRestart.listScheduledCallbacks().map((c) => c.id)).toEqual(['cb_grace'])
+
+    // Phone reconnects before the 10s retry -> callback fires cleanly!
+    connected = 1
+    clock += 10_000
+    await vi.advanceTimersByTimeAsync(10_000)
+    const recovered = restartEvents.filter((e) => e.type === 'incoming-call')
+    expect(recovered).toHaveLength(1)
+    if (recovered[0].type === 'incoming-call') {
+      expect(recovered[0].call.headline).toBe('2分钟前刚到期提醒')
+    }
+    sbRestart.dispose()
+  })
+
+  it('serializes concurrent saveSwitchboardState writes atomically without corrupting JSON', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orca-sb-atomic-'))
+    tempDirs.push(dir)
+    const stateFile = join(dir, 'switchboard.json')
+    const baseConfig = {
+      enabled: true,
+      awayMinMs: 120_000,
+      aggregationWindowMs: 18_000,
+      ringTimeoutMs: 25_000,
+      dndStartHour: 23,
+      dndStartMinute: 0,
+      dndEndHour: 8,
+      dndEndMinute: 30,
+      silenceTimeoutMs: 90_000,
+      silenceConfirmMs: 15_000
+    }
+    await Promise.all(
+      Array.from({ length: 10 }, (_, idx) =>
+        saveSwitchboardState(
+          {
+            config: { ...baseConfig, dndEndMinute: idx },
+            scheduledCallbacks: [],
+            subscribedTasks: []
+          },
+          stateFile
+        )
+      )
+    )
+    const loaded = await loadSwitchboardState(stateFile)
+    expect(loaded.config.dndEndMinute).toBe(9)
   })
 
   it('excludes desktop handoff subscribers from mobile rpcSubscriberCount in VoiceSecretaryPart', async () => {
@@ -392,6 +613,47 @@ describe('ButlerVoiceSignalingServer WireGuard 10.66.x preference, fallbackUrls 
       })
       expect(changes.at(-1)).toBe(0)
     } finally {
+      server.dispose()
+    }
+  })
+
+  it('evicts oldest duplicate connection for the same device instead of failing with HTTP 503', async () => {
+    const server = new ButlerVoiceSignalingServer({
+      getNetworkInterfaces: () => ({ en0: [makeNic('192.168.1.28')] }),
+      getEnvHost: () => undefined
+    })
+    const sockets: WebSocket[] = []
+    try {
+      const creds = await server.getCredentials()
+      const localUrl = `ws://127.0.0.1:${creds.port}/v1/butler-voice/signaling`
+      // Open 9 connections from the same device (> MAX_SIGNALING_CLIENTS=8): 9th evicts oldest instead of 503.
+      for (let i = 0; i < 9; i += 1) {
+        const ws = new WebSocket(localUrl, {
+          headers: {
+            Authorization: creds.authHeader,
+            'X-Orca-Device-Name': 'OnePlus PJZ110'
+          }
+        })
+        sockets.push(ws)
+        await new Promise<void>((resolve, reject) => {
+          ws.once('error', reject)
+          ws.once('message', (data) => {
+            if (String(data).includes('signaling.ready')) {
+              resolve()
+            }
+          })
+        })
+      }
+      expect(server.getConnectedClientCount()).toBeLessThanOrEqual(8)
+      expect(server.getConnectedClientCount()).toBeGreaterThan(0)
+    } finally {
+      for (const ws of sockets) {
+        try {
+          ws.close()
+        } catch {
+          // ignore
+        }
+      }
       server.dispose()
     }
   })

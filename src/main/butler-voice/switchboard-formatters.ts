@@ -53,7 +53,15 @@ export type SwitchboardOptions = {
   cancelTimer?: (timer: ReturnType<typeof setTimeout>) => void
   injectContext?: typeof injectVoiceSessionContext
   readAuth?: typeof resolveButlerVoiceClientAuth
+  /** Startup grace delay before firing overdue persisted callbacks (default 5_000ms). */
+  overdueStartupDelayMs?: number
 }
+
+export const EXPIRED_CALLBACK_GRACE_MS = 30 * 60_000
+export const MAX_SETTIMEOUT_MS = 2_000_000_000
+export const DEFAULT_OVERDUE_STARTUP_DELAY_MS = 5_000
+export const NO_DEVICE_CALLBACK_RETRY_DELAY_MS = 10_000
+export const MAX_NO_DEVICE_CALLBACK_RETRIES = 3
 
 export function buildNotificationAgendaItem(
   event: SwitchboardNotificationInput,
@@ -134,13 +142,13 @@ export function buildAgendaGreeting(agenda: readonly ButlerVoiceSwitchboardAgend
 }
 
 export const NO_DEVICE_OUTBOUND_ERROR =
-  '当前没有已连接的手机保活信令或前台 RPC 订阅设备（signaling=0, rpc=0），无法振铃。请确认手机端 Orca Butler 已配对本机、通知栏显示「语音秘书来电待命 · 已连接」，并检查 WireGuard（10.66.x）或局域网连通性。'
+  '当前没有手机连上秘书来电通道，无法振铃。请确认手机端 Orca Butler 已配对本机、通知栏显示「语音秘书来电待命 · 已连接」，并检查电脑与手机网络互通。'
 
 export const FOREGROUND_ONLY_OUTBOUND_WARNING =
-  '当前仅通过前台 RPC 订阅推送（原生后台保活信令连接数为 0），若手机已切后台或锁屏可能无法振铃；建议在手机语音设置页检查保活通道状态。'
+  '当前手机仅前台在线，后台来电保活尚未连接；锁屏或切后台时可能无法响铃，建议在手机语音设置页重连来电保活通道。'
 
 export const SCHEDULED_NO_DEVICE_WARNING =
-  '定时回拨已持久化保存，但当前在线手机保活信令连接数为 0；请确保到点前手机 Orca Butler 的后台保活信令已连接。'
+  '定时回拨已保存，但当前没有手机连上后台来电保活通道；请确保到点前手机端 Orca Butler 保活状态为「已连接」。'
 
 export function checkSwitchboardCallGates(
   nowMs: number,
@@ -238,6 +246,8 @@ export function buildScheduledCallbackRecord(
       : {})
   }
 }
+
+export type ScheduleCallbackInput = Parameters<typeof buildScheduledCallbackRecord>[0]
 
 export function buildOutboundAgendaItem(
   input: ButlerVoicePlaceOutboundCallInput,

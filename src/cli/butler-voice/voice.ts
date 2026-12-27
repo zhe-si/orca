@@ -31,13 +31,22 @@ type SignalingStatusResult = {
   port: number
 }
 
-function readStringFlag(flags: Map<string, string | boolean>, name: string): string | undefined {
+function readOptionalValueFlag(
+  flags: Map<string, string | boolean>,
+  name: string
+): string | undefined {
+  if (!flags.has(name)) {
+    return undefined
+  }
   const value = flags.get(name)
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new RuntimeClientError('invalid_argument', `Flag --${name} requires a non-empty value.`)
+  }
+  return value.trim()
 }
 
 function readDelaySeconds(flags: Map<string, string | boolean>): number | undefined {
-  const raw = readStringFlag(flags, 'delay-sec')
+  const raw = readOptionalValueFlag(flags, 'delay-sec')
   if (raw === undefined) {
     return undefined
   }
@@ -101,15 +110,15 @@ function formatSignalingStatus(status: SignalingStatusResult): string {
 
 export const VOICE_HANDLERS: Record<string, CommandHandler> = {
   'voice call': async ({ flags, client, json }) => {
-    const title = readStringFlag(flags, 'title')
+    const title = readOptionalValueFlag(flags, 'title')
     if (!title) {
       throw new RuntimeClientError('invalid_argument', 'Missing required flag: --title <title>')
     }
-    const reason = readStringFlag(flags, 'message') ?? ''
-    const greeting = readStringFlag(flags, 'greeting')
+    const reason = readOptionalValueFlag(flags, 'message') ?? ''
+    const greeting = readOptionalValueFlag(flags, 'greeting')
     const delaySeconds = readDelaySeconds(flags)
-    const sessionId = readStringFlag(flags, 'session')
-    const worktreeId = readStringFlag(flags, 'worktree')
+    const sessionId = readOptionalValueFlag(flags, 'session')
+    const worktreeId = readOptionalValueFlag(flags, 'worktree')
 
     const response = await client.call<PlaceCallResult>('butlerVoice.placeCall', {
       title,

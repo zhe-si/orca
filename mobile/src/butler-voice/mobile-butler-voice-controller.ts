@@ -11,21 +11,25 @@ import {
   type ButlerVoiceRuntimeEvent,
   type ButlerVoiceSessionTarget,
   type ButlerVoiceSignalingStatus,
-  type ButlerVoiceToolExecuteResult,
   type HandsFreeDurationMinutes
 } from '../../../src/packages/butler-voice/src'
 import { mountMobileVoiceSession, type ActiveMobileCall } from './mobile-butler-voice-mount'
 import {
-  butlerVoiceAnswerIncoming,
   butlerVoiceCallFinish,
   butlerVoiceClaimHandoff,
-  butlerVoiceDeclineIncoming,
   butlerVoiceInitiateHandoff,
-  butlerVoiceToolExecute,
   runButlerVoiceOp
 } from './mobile-butler-voice-operations'
 import {
+  getAnsweringMobileCallId,
+  runAnswerMobileIncomingCall,
+  runDeclineMobileIncomingCall,
+  runMobileCardAction
+} from './mobile-butler-voice-incoming'
+import {
   applyNativeSignalingStatePayload,
+  cancelMobileSignalingRetry,
+  parseNativeIncomingCall,
   refreshMobileHostSignalingStatus,
   syncInitialNativeSignalingState,
   syncMobileSignalingKeepAlive,
@@ -44,7 +48,6 @@ import type { MobileRpcClientLike } from './mobile-butler-voice-ws-handlers'
 export { useMobileButlerVoiceSnapshot }
 
 let activeMobileCall: ActiveMobileCall | null = null
-let answeringCallId: string | null = null
 let boundRpcClient: MobileRpcClientLike | null = null
 let boundHostId: string | null = null
 let nativeListenersBound = false
@@ -98,6 +101,20 @@ function bindNativeCallListeners(): void {
     }
   })
 
+  OrcaVoiceCall.addListener('onIncomingCall', (payload) => {
+    const parsed = parseNativeIncomingCall(payload)
+    if (parsed && activeMobileCall?.callId !== parsed.call.callId) {
+      emitMobileVoiceSnapshot({ incomingCall: parsed.call })
+    }
+  })
+
+  OrcaVoiceCall.addListener('onIncomingCallCanceled', (payload) => {
+    const callId = typeof payload.callId === 'string' ? payload.callId : ''
+    if (callId && getMobileVoiceSnapshot().incomingCall?.callId === callId) {
+      emitMobileVoiceSnapshot({ incomingCall: null })
+    }
+  })
+
   OrcaVoiceCall.addListener('onIncomingCallAnswered', (payload) => {
     const callId = typeof payload.callId === 'string' ? payload.callId : ''
     if (callId && boundRpcClient && activeMobileCall?.callId !== callId) {
@@ -107,7 +124,12 @@ function bindNativeCallListeners(): void {
 
   OrcaVoiceCall.addListener('onIncomingCallDeclined', (payload) => {
     const callId = typeof payload.callId === 'string' ? payload.callId : ''
-    if (callId && boundRpcClient) {
+    if (
+      callId &&
+      boundRpcClient &&
+      activeMobileCall?.callId !== callId &&
+      getAnsweringMobileCallId() !== callId
+    ) {
       void declineMobileIncomingCall(boundRpcClient, callId)
     }
   })
@@ -130,7 +152,26 @@ export function startMobileSignalingKeepAlive(
   rpcClient: MobileRpcClientLike | null = boundRpcClient,
   hostId: string | null = boundHostId
 ): Promise<boolean> {
-  return syncMobileSignalingKeepAlive(rpcClient, hostId)
+  return syncMobileSignalingKeepAlive(rpcClient, hostId, { resetRetries: true })
+}
+
+function consumeNativePendingIncomingCall(rpcClient: MobileRpcClientLike): void {
+  const parsed = parseNativeIncomingCall(OrcaVoiceCall?.getPendingIncomingCall?.())
+  if (!parsed) {
+    return
+  }
+  if (parsed.answered) {
+    if (
+      activeMobileCall?.callId !== parsed.call.callId &&
+      getAnsweringMobileCallId() !== parsed.call.callId
+    ) {
+      void answerMobileIncomingCall(rpcClient, parsed.call.callId, parsed.call)
+    }
+    return
+  }
+  if (activeMobileCall?.callId !== parsed.call.callId) {
+    emitMobileVoiceSnapshot({ incomingCall: parsed.call })
+  }
 }
 
 export function refreshHostSignalingStatus(
@@ -153,7 +194,8 @@ export function attachMobileButlerVoiceRpc(
   boundRpcClient = rpcClient
   boundHostId = hostId ?? null
   bindNativeCallListeners()
-  void syncMobileSignalingKeepAlive(rpcClient, boundHostId)
+  void syncMobileSignalingKeepAlive(rpcClient, boundHostId, { resetRetries: true })
+  consumeNativePendingIncomingCall(rpcClient)
 
   if (pendingDeepLinkCall && !activeMobileCall) {
     pendingDeepLinkCall = false
@@ -162,7 +204,10 @@ export function attachMobileButlerVoiceRpc(
 
   const unsubState = rpcClient.onStateChange?.((state) => {
     if (state === 'connected') {
-      void syncMobileSignalingKeepAlive(rpcClient, boundHostId)
+      void syncMobileSignalingKeepAlive(rpcClient, boundHostId, { resetRetries: true })
+      consumeNativePendingIncomingCall(rpcClient)
+    } else if (state === 'disconnected') {
+      emitMobileVoiceSnapshot({ hostSignalingStatus: null })
     }
   })
 
@@ -172,6 +217,7 @@ export function attachMobileButlerVoiceRpc(
       ? AppState.addEventListener('change', (nextState) => {
           if (nextState === 'active') {
             syncInitialNativeSignalingState()
+            consumeNativePendingIncomingCall(rpcClient)
             void syncMobileSignalingKeepAlive(rpcClient, boundHostId)
           }
         })
@@ -219,6 +265,12 @@ export function attachMobileButlerVoiceRpc(
     unsubEvents()
     unsubState?.()
     appStateSub?.remove()
+    cancelMobileSignalingRetry()
+    if (boundRpcClient === rpcClient) {
+      boundRpcClient = null
+      boundHostId = null
+      emitMobileVoiceSnapshot({ hostSignalingStatus: null })
+    }
   }
 }
 
@@ -273,42 +325,25 @@ export async function startMobileButlerVoiceCall(
   })
 }
 
-export async function answerMobileIncomingCall(
+export function answerMobileIncomingCall(
   rpcClient: MobileRpcClientLike,
-  callId: string
+  callId: string,
+  fallbackCall?: ButlerVoiceIncomingCallEvent
 ): Promise<void> {
-  if (answeringCallId === callId || activeMobileCall?.callId === callId) {
-    return
-  }
-  answeringCallId = callId
-  try {
-    // Immediately inform native TelecomCallBridge to cancel the 25s ring timeout & incoming notification.
-    OrcaVoiceCall?.answerCall(callId)
-    const raw = await runButlerVoiceOp(butlerVoiceAnswerIncoming, rpcClient, { callId }).catch(
-      () => null
-    )
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RPC butlerVoice.answerIncomingCall returns ButlerVoiceIncomingCallEvent | null.
-    const answered = raw as ButlerVoiceIncomingCallEvent | null
-    const call = answered ?? getMobileVoiceSnapshot().incomingCall
-    emitMobileVoiceSnapshot({ incomingCall: null, missedCallCard: null })
-    if (call) {
-      // Reuse switchboard/Telecom callId so hangup calls OrcaVoiceCall.endCall(callId) with exact match.
-      await startMobileButlerVoiceCall(rpcClient, call.target, call.greeting, call.callId)
-    }
-  } finally {
-    if (answeringCallId === callId) {
-      answeringCallId = null
-    }
-  }
+  return runAnswerMobileIncomingCall({
+    rpcClient,
+    callId,
+    fallbackCall,
+    getActiveCallId: () => activeMobileCall?.callId ?? null,
+    startCall: startMobileButlerVoiceCall
+  })
 }
 
-export async function declineMobileIncomingCall(
+export function declineMobileIncomingCall(
   rpcClient: MobileRpcClientLike,
   callId: string
 ): Promise<void> {
-  OrcaVoiceCall?.declineCall(callId)
-  emitMobileVoiceSnapshot({ incomingCall: null })
-  await runButlerVoiceOp(butlerVoiceDeclineIncoming, rpcClient, { callId }).catch(() => undefined)
+  return runDeclineMobileIncomingCall(rpcClient, callId)
 }
 
 export async function claimMobileButlerVoiceHandoff(
@@ -393,43 +428,8 @@ export async function handoffMobileCallToDesktop(): Promise<void> {
   })
 }
 
-export async function executeMobileButlerVoiceCardAction(
-  action: ButlerVoiceCardAction
-): Promise<void> {
-  const active = activeMobileCall
-  if (!active || active.finishing) {
-    return
-  }
-  active.hangupController.noteUserActivity()
-  try {
-    const raw = await runButlerVoiceOp(butlerVoiceToolExecute, active.rpcClient, {
-      callId: active.callId,
-      voiceSessionId: active.wsClient.sessionId,
-      toolCallId: `mcard_${Date.now().toString(36)}`,
-      name: action.toolName,
-      argumentsJson: action.argumentsJson,
-      target: active.target
-    })
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RPC butlerVoice.executeTool returns ButlerVoiceToolExecuteResult.
-    const result = raw as ButlerVoiceToolExecuteResult
-    const current = getMobileVoiceSnapshot()
-    emitMobileVoiceSnapshot({
-      toolRecords: [...current.toolRecords, result.record],
-      ...(result.companionCard
-        ? {
-            companionCards: [
-              result.companionCard,
-              ...current.companionCards.filter((c) => c.id !== result.companionCard!.id)
-            ].slice(0, 12)
-          }
-        : {})
-    })
-    active.wsClient.inject(
-      `老板刚在手机卡片上点了「${action.label}」，结果：${result.record.resultSummary}`
-    )
-  } catch (error) {
-    emitMobileVoiceSnapshot({ errorMessage: errorMessage(error) })
-  }
+export function executeMobileButlerVoiceCardAction(action: ButlerVoiceCardAction): Promise<void> {
+  return runMobileCardAction(activeMobileCall, action)
 }
 
 export async function hangUpMobileButlerVoiceCall(): Promise<void> {

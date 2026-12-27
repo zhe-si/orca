@@ -35,9 +35,9 @@ import kotlin.math.min
  * Huawei (HarmonyOS 4) without relying on FCM or OEM enterprise push.
  * - Keeps the OkHttp WebSocket 100% inside the native Foreground Service (survives RN JS backgrounding).
  * - Rotates across primary + all fallback candidate URLs (WireGuard 10.66.x + LAN) with 20s ping,
- *   fast per-candidate failover, exponential backoff, and ConnectivityManager network-change reconnect.
- * - Displays truthful live connection status in notification id=41001 and routes incoming calls
- *   through TelecomCallBridge (CATEGORY_CALL + FullScreenIntent).
+ *   rapid per-sweep candidate failover, exponential backoff, and ConnectivityManager network-switch handling.
+ * - Routes incoming-call and incoming-call-canceled frames cleanly through TelecomCallBridge without
+ *   echo-disconnecting locally answered calls.
  */
 class VoiceCallSignalingService : Service() {
   companion object {
@@ -150,6 +150,7 @@ class VoiceCallSignalingService : Service() {
   private var candidateUrls: List<String> = emptyList()
   private var authHeader: String = ""
   private var signalingActive = false
+  private var foregroundPromoted = false
   private var isInCall = false
   private var currentUrlIndex = 0
   private var failedInSweep = 0
@@ -162,12 +163,43 @@ class VoiceCallSignalingService : Service() {
   private var activeSocket: WebSocket? = null
   private var reconnectRunnable: Runnable? = null
   private var networkCallbackRegistered = false
+  private var activeNetwork: Network? = null
 
   private val networkCallback = object : ConnectivityManager.NetworkCallback() {
     override fun onAvailable(network: Network) {
       mainHandler.post {
-        if (!stopped && signalingActive && candidateUrls.isNotEmpty() && connectionState != "connected") {
-          Log.i(TAG, "Network available; triggering immediate signaling reconnect")
+        if (stopped || !signalingActive) {
+          return@post
+        }
+        val previous = activeNetwork
+        activeNetwork = network
+        if (previous == null) {
+          // Initial registration callback for the already-active network: do not interrupt an in-flight dial.
+          if (
+            candidateUrls.isNotEmpty() &&
+            connectionState != "connected" &&
+            connectionState != "connecting"
+          ) {
+            backoffStep = 0
+            failedInSweep = 0
+            connectSignaling()
+          }
+          return@post
+        }
+        if (previous != network) {
+          // Real network switch (Wi-Fi <-> 5G / WireGuard): reconnect immediately even if old TCP looks connected.
+          Log.i(TAG, "Default network switched; reconnecting signaling immediately")
+          backoffStep = 0
+          failedInSweep = 0
+          currentUrlIndex = 0
+          if (candidateUrls.isNotEmpty()) {
+            connectSignaling()
+          }
+        } else if (
+          candidateUrls.isNotEmpty() &&
+          connectionState != "connected" &&
+          connectionState != "connecting"
+        ) {
           backoffStep = 0
           failedInSweep = 0
           connectSignaling()
@@ -177,8 +209,14 @@ class VoiceCallSignalingService : Service() {
 
     override fun onLost(network: Network) {
       mainHandler.post {
-        if (!stopped && signalingActive) {
-          Log.i(TAG, "Default network lost; signaling will reconnect when network recovers")
+        if (stopped || !signalingActive) {
+          return@post
+        }
+        if (activeNetwork == network) {
+          activeNetwork = null
+          Log.i(TAG, "Active network lost; closing dead signaling socket")
+          disconnectSocket()
+          publishState("reconnecting", activeUrl, "network_lost")
         }
       }
     }
@@ -196,6 +234,7 @@ class VoiceCallSignalingService : Service() {
       ACTION_STOP -> {
         stopped = true
         signalingActive = false
+        foregroundPromoted = false
         isInCall = false
         disconnectSocket()
         publishState("idle", "", "")
@@ -207,49 +246,61 @@ class VoiceCallSignalingService : Service() {
         val nextInCall = intent.getBooleanExtra(EXTRA_IN_CALL, false)
         isInCall = nextInCall
         if (!nextInCall && !signalingActive) {
+          foregroundPromoted = false
           ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
           stopSelf()
           return START_NOT_STICKY
         }
-        if (!promoteForeground(nextInCall)) {
+        if (!promoteForeground(nextInCall, publishErrorOnFailure = false)) {
           if (signalingActive) {
-            // Keep existing foreground signaling service & socket alive; just refresh notification text.
+            // Keep existing foreground signaling service & healthy socket untouched; only refresh notification.
             refreshNotification()
-            return START_STICKY
+            return START_REDELIVER_INTENT
           }
           stopSelf()
           return START_NOT_STICKY
         }
-        return if (signalingActive) START_STICKY else START_NOT_STICKY
+        return if (signalingActive) START_REDELIVER_INTENT else START_NOT_STICKY
       }
       else -> {
         stopped = false
-        signalingActive = true
         val incomingUrls = collectCandidateUrls(intent)
         val incomingAuth = intent?.getStringExtra(EXTRA_AUTH_HEADER) ?: authHeader
         val nextUrls = if (incomingUrls.isNotEmpty()) incomingUrls else candidateUrls
+        if (nextUrls.isEmpty()) {
+          // Empty restart without credentials: exit cleanly instead of leaving a permanent error notification.
+          signalingActive = false
+          foregroundPromoted = false
+          disconnectSocket()
+          publishState("idle", "", "")
+          ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+          stopSelf()
+          return START_NOT_STICKY
+        }
+
+        signalingActive = true
         val configUnchanged = nextUrls == candidateUrls && incomingAuth == authHeader
         candidateUrls = nextUrls
         authHeader = incomingAuth
 
-        if (!promoteForeground(inCall = isInCall)) {
-          signalingActive = false
-          stopSelf()
-          return START_NOT_STICKY
-        }
-        if (candidateUrls.isEmpty()) {
-          publishState("error", "", "no_signaling_url")
-          return START_STICKY
+        if (!promoteForeground(inCall = isInCall, publishErrorOnFailure = !foregroundPromoted)) {
+          if (!foregroundPromoted) {
+            signalingActive = false
+            stopSelf()
+            return START_NOT_STICKY
+          }
+          // Already promoted as foreground service: keep running and refresh notification.
+          refreshNotification()
         }
         if (configUnchanged && connectionState == "connected" && activeSocket != null) {
           publishState("connected", activeUrl, "")
-          return START_STICKY
+          return START_REDELIVER_INTENT
         }
         currentUrlIndex = 0
         failedInSweep = 0
         backoffStep = 0
         connectSignaling()
-        return START_STICKY
+        return START_REDELIVER_INTENT
       }
     }
   }
@@ -257,9 +308,16 @@ class VoiceCallSignalingService : Service() {
   override fun onDestroy() {
     stopped = true
     signalingActive = false
+    foregroundPromoted = false
     isInCall = false
+    activeNetwork = null
     unregisterNetworkMonitor()
     disconnectSocket()
+    try {
+      client.dispatcher.executorService.shutdown()
+      client.connectionPool.evictAll()
+    } catch (_: Exception) {
+    }
     publishState("idle", "", "")
     super.onDestroy()
   }
@@ -306,13 +364,15 @@ class VoiceCallSignalingService : Service() {
     return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
   }
 
-  private fun resolveForegroundServiceType(inCall: Boolean): Int {
+  private fun resolveForegroundServiceType(inCall: Boolean, includeMicrophone: Boolean = true): Int {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
       return 0
     }
     if (inCall) {
       var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+      if (
+        includeMicrophone &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
         hasPermission(Manifest.permission.RECORD_AUDIO)
       ) {
         type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -320,34 +380,42 @@ class VoiceCallSignalingService : Service() {
       return type
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
-      if (hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
-        type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-      }
-      return type
+      // Standby signaling uses REMOTE_MESSAGING only so Android 14-16 background refreshes never trip CONNECTED_DEVICE checks.
+      return ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
     }
     return 0
   }
 
-  private fun promoteForeground(inCall: Boolean): Boolean {
+  private fun promoteForeground(inCall: Boolean, publishErrorOnFailure: Boolean): Boolean {
     ensureNotificationChannel()
     val notification = buildNotification(inCall)
-    val serviceType = resolveForegroundServiceType(inCall)
-    return try {
-      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
-      true
-    } catch (e: SecurityException) {
-      val reason = e.message ?: "security_exception"
-      Log.e(TAG, "Foreground service rejected by OS permission check: $reason")
-      publishState("error", activeUrl, reason)
-      false
+    val primaryType = resolveForegroundServiceType(inCall, includeMicrophone = true)
+    try {
+      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, primaryType)
+      foregroundPromoted = true
+      return true
     } catch (e: Exception) {
+      // When upgrading for a background lock-screen answer, retry with pure PHONE_CALL if MICROPHONE is restricted.
+      if (inCall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val fallbackType = resolveForegroundServiceType(inCall = true, includeMicrophone = false)
+        if (fallbackType != primaryType) {
+          try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fallbackType)
+            foregroundPromoted = true
+            return true
+          } catch (fallbackErr: Exception) {
+            Log.w(TAG, "PHONE_CALL fallback foreground promotion failed: ${fallbackErr.message}")
+          }
+        }
+      }
       val isStartBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         e is ForegroundServiceStartNotAllowedException
-      val reason = e.message ?: "foreground_promotion_failed"
-      Log.e(TAG, "Foreground promotion failed (startBlocked=$isStartBlocked): $reason")
-      publishState("error", activeUrl, reason)
-      false
+      val reason = e.message ?: if (e is SecurityException) "security_exception" else "foreground_promotion_failed"
+      Log.e(TAG, "Foreground promotion failed (inCall=$inCall, startBlocked=$isStartBlocked): $reason")
+      if (publishErrorOnFailure) {
+        publishState("error", activeUrl, reason)
+      }
+      return false
     }
   }
 
@@ -397,15 +465,15 @@ class VoiceCallSignalingService : Service() {
     val (title, text) = when {
       inCall -> "Orca 语音秘书通话中" to "耳机全双工实时通话中"
       connectionState == "connected" ->
-        "语音秘书来电待命 · 已连接" to "保活信令长连正常（$hostLabel），重要事项主动致电"
+        "语音秘书来电待命 · 已连接" to "已连上主机（$hostLabel），重要事项主动致电"
       connectionState == "connecting" ->
-        "语音秘书来电待命 · 连接中" to "正在连接主机信令通道（$hostLabel）…"
+        "语音秘书来电待命 · 连接中" to "正在连接主机来电通道（$hostLabel）…"
       connectionState == "reconnecting" ->
-        "语音秘书来电待命 · 重连中" to "信令通道中断，正在自动切换候选地址重连…"
+        "语音秘书来电待命 · 重连中" to "连接已断开，正在自动切换候选地址重连…"
       connectionState == "error" ->
-        "语音秘书来电待命 · 异常" to "保活信令受限，请检查电池不优化与通知权限"
+        "语音秘书来电待命 · 异常" to "后台来电保活受限，请检查电池不优化与通知权限"
       else ->
-        "语音秘书来电待命 · 重连中" to "等待连接主机信令通道…"
+        "语音秘书来电待命 · 未连接" to "等待连接主机来电通道…"
     }
     val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       Notification.Builder(this, CHANNEL_ID)
@@ -465,16 +533,25 @@ class VoiceCallSignalingService : Service() {
     val safeIndex = currentUrlIndex % candidateUrls.size
     val targetUrl = candidateUrls[safeIndex]
     val deviceLabel = "${Build.MANUFACTURER ?: ""} ${Build.MODEL ?: ""}".trim().ifEmpty { "Android" }
-    val reqBuilder = Request.Builder()
-      .url(targetUrl)
-      .addHeader("X-Orca-Device-Name", deviceLabel)
-    if (authHeader.isNotBlank()) {
-      reqBuilder.addHeader("Authorization", authHeader)
+    val request = try {
+      Request.Builder()
+        .url(targetUrl)
+        .addHeader("X-Orca-Device-Name", deviceLabel)
+        .apply {
+          if (authHeader.isNotBlank()) {
+            addHeader("Authorization", authHeader)
+          }
+        }
+        .build()
+    } catch (e: IllegalArgumentException) {
+      Log.w(TAG, "Skipping malformed signaling URL $targetUrl: ${e.message}")
+      advanceCandidateAndReconnect("invalid_url")
+      return
     }
     publishState("connecting", targetUrl, "")
     var createdSocket: WebSocket? = null
     createdSocket = client.newWebSocket(
-      reqBuilder.build(),
+      request,
       object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
           mainHandler.post {
@@ -533,9 +610,10 @@ class VoiceCallSignalingService : Service() {
       currentUrlIndex = (currentUrlIndex + 1) % candidateUrls.size
     }
     val delayMs = if (failedInSweep < candidateUrls.size) {
-      // Try remaining candidate addresses rapidly before applying exponential backoff.
+      // Rapidly try all remaining candidate addresses in the current sweep before backing off.
       300L
     } else {
+      failedInSweep = 0
       val stepDelay = min(30_000L, 1_500L shl min(backoffStep, 4))
       backoffStep += 1
       stepDelay
@@ -556,17 +634,23 @@ class VoiceCallSignalingService : Service() {
         val callId = call.optString("callId")
         val callerName = call.optString("callerDisplayName", "Orca 秘书总机")
         val headline = call.optString("headline", "有重要事项需要你拍板")
+        val greeting = call.optString("greeting", "")
         val ringTimeoutMs = call.optLong("ringTimeoutMs", 25_000L)
+        val targetJson = call.optJSONObject("target")?.toString() ?: "{}"
+        val createdAtMs = call.optLong("createdAt", System.currentTimeMillis())
         if (callId.isNotBlank()) {
-          VoiceCallEventHub.emit(
-            "onIncomingCall",
-            mapOf(
-              "callId" to callId,
-              "callerName" to callerName,
-              "headline" to headline,
-              "ringTimeoutMs" to ringTimeoutMs
-            )
+          val payload = mapOf<String, Any>(
+            "callId" to callId,
+            "callerName" to callerName,
+            "headline" to headline,
+            "greeting" to greeting,
+            "ringTimeoutMs" to ringTimeoutMs,
+            "targetJson" to targetJson,
+            "answered" to false,
+            "createdAtMs" to createdAtMs
           )
+          VoiceCallEventHub.setPendingIncomingCall(payload)
+          VoiceCallEventHub.emit("onIncomingCall", payload)
           // Route through Telecom + CATEGORY_CALL FullScreenIntent (BAL-safe on Android 14-16).
           TelecomCallBridge.presentFromSignaling(
             applicationContext,
@@ -578,8 +662,10 @@ class VoiceCallSignalingService : Service() {
         }
       } else if (eventType == "incoming-call-canceled") {
         val callId = obj.optString("callId")
+        val reason = obj.optString("reason", "canceled")
         if (callId.isNotBlank()) {
-          VoiceCallEventHub.emit("onIncomingCallDeclined", mapOf("callId" to callId, "reason" to "canceled"))
+          // Cancels native ring only if not answered locally; emits onIncomingCallCanceled (never onIncomingCallDeclined).
+          TelecomCallBridge.cancelFromSignaling(applicationContext, callId, reason)
         }
       }
     } catch (_: Exception) {

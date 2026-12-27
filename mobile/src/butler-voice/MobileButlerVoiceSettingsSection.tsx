@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Text, View } from 'react-native'
+import { AppState, Text, View } from 'react-native'
 import { errorMessage } from '../../../src/shared/errors/error-message'
 import { OrcaVoiceCall, type OemPermissionStatus } from '../../modules/orca-voice-call/src'
 import { ListRow } from '../components/list/ListGroup'
@@ -16,6 +16,7 @@ import {
   testMobileIncomingCall,
   useMobileButlerVoiceSnapshot
 } from './mobile-butler-voice-controller'
+import { extractSignalingHostLabel } from './mobile-butler-voice-signaling'
 import { MobileOemPermissionGuide } from './MobileOemPermissionGuide'
 
 function MobileKeepAliveChecklistCard({
@@ -73,15 +74,27 @@ export function MobileButlerVoiceSettingsSection(): React.JSX.Element {
   const [oemStatus, setOemStatus] = useState<OemPermissionStatus | null>(null)
 
   useEffect(() => {
+    const refreshOem = (): void => {
+      if (OrcaVoiceCall) {
+        setOemStatus(OrcaVoiceCall.getOemPermissionStatus())
+      }
+    }
     void refreshHostSignalingStatus()
-    if (OrcaVoiceCall) {
-      setOemStatus(OrcaVoiceCall.getOemPermissionStatus())
+    refreshOem()
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        refreshOem()
+        void refreshHostSignalingStatus()
+      }
+    })
+    return () => {
+      sub.remove()
     }
   }, [])
 
   const hostSignalingCount = voice.hostSignalingStatus?.signalingClientCount ?? 0
   const nativeConnected = voice.signalingState === 'connected'
-  const signalingOnline = nativeConnected || hostSignalingCount > 0
+  const hostLabel = extractSignalingHostLabel(voice.signalingUrl)
 
   const statusPillLabel = nativeConnected
     ? t('butlerVoice.mobile.signalingPillConnected', 'Online · {{count}} phone(s)', {
@@ -90,17 +103,31 @@ export function MobileButlerVoiceSettingsSection(): React.JSX.Element {
     : voice.signalingState === 'connecting' || voice.signalingState === 'reconnecting'
       ? t('butlerVoice.mobile.signalingPillReconnecting', 'Reconnecting…')
       : hostSignalingCount > 0
-        ? t('butlerVoice.mobile.signalingPillHostCount', 'Host online ({{count}})', {
+        ? t('butlerVoice.mobile.signalingPillHostCount', 'This phone offline (host: {{count}})', {
             count: hostSignalingCount
           })
         : t('butlerVoice.mobile.signalingPillOffline', 'Offline (0)')
+
+  const statusSubtitle = voice.signalingError
+    ? voice.signalingError
+    : nativeConnected && hostLabel
+      ? t('butlerVoice.mobile.signalingConnectedHost', 'Connected to host ({{host}})', {
+          host: hostLabel
+        })
+      : t(
+          'butlerVoice.mobile.signalingStatusHint',
+          'System foreground service keeps incoming calls reachable while app is in background.'
+        )
 
   const handleEnableSignaling = (): void => {
     void startMobileSignalingKeepAlive().then((ok) => {
       void refreshHostSignalingStatus()
       setSignalingNotice(
         ok
-          ? t('butlerVoice.mobile.signalingActive', 'Keep-alive switchboard channel active')
+          ? t(
+              'butlerVoice.mobile.signalingReconnectingTriggered',
+              'Reconnecting keep-alive incoming call channel…'
+            )
           : t(
               'butlerVoice.mobile.signalingPending',
               'Connect to desktop host on Android to start keep-alive switchboard'
@@ -124,6 +151,13 @@ export function MobileButlerVoiceSettingsSection(): React.JSX.Element {
                 'butlerVoice.mobile.testCallFailed',
                 'No connected phone signaling channel available to ring.'
               )
+          )
+        } else if (receipt.status === 'injected') {
+          setSignalingNotice(
+            t(
+              'butlerVoice.mobile.testCallInjected',
+              'You are already on a call; test notice was injected into the active conversation.'
+            )
           )
         } else if (receipt.warning) {
           setSignalingNotice(receipt.warning)
@@ -160,26 +194,18 @@ export function MobileButlerVoiceSettingsSection(): React.JSX.Element {
         <ListRow
           key="signaling-status"
           title={t('butlerVoice.mobile.signalingStatusRow', 'Keep-alive signaling channel')}
-          subtitle={
-            voice.signalingUrl
-              ? voice.signalingUrl
-              : voice.signalingError ||
-                t(
-                  'butlerVoice.mobile.signalingStatusHint',
-                  'Native Android foreground socket keeps incoming calls reachable in background.'
-                )
-          }
+          subtitle={statusSubtitle}
           accessory={
             <View
               style={[
                 styles.statusPill,
-                { borderColor: signalingOnline ? colors.statusGreen : colors.borderSubtle }
+                { borderColor: nativeConnected ? colors.statusGreen : colors.borderSubtle }
               ]}
             >
               <View
                 style={[
                   styles.statusDot,
-                  { backgroundColor: signalingOnline ? colors.statusGreen : colors.textMuted }
+                  { backgroundColor: nativeConnected ? colors.statusGreen : colors.textMuted }
                 ]}
               />
               <Text style={styles.statusPillText}>{statusPillLabel}</Text>

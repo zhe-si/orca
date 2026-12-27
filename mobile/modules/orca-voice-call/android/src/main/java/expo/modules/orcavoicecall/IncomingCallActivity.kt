@@ -16,7 +16,8 @@ import android.widget.TextView
 
 /**
  * Lock-screen compatible FullScreenIntent incoming call card for OnePlus (Android 16)
- * and Huawei (HarmonyOS 4 / Android 10). Works cleanly without XML layout inflation.
+ * and Huawei (HarmonyOS 4 / Android 10). Auto-dismisses when canceled, declined, or answered
+ * via Bluetooth headset.
  */
 class IncomingCallActivity : Activity() {
   companion object {
@@ -45,6 +46,27 @@ class IncomingCallActivity : Activity() {
 
   private var callId: String = ""
 
+  private val callEventListener = object : VoiceCallEventHub.Listener {
+    override fun onEvent(name: String, payload: Map<String, Any>) {
+      if (
+        name != "onIncomingCallCanceled" &&
+        name != "onIncomingCallDeclined" &&
+        name != "onIncomingCallAnswered" &&
+        name != "onCallDisconnected"
+      ) {
+        return
+      }
+      val eventCallId = payload["callId"] as? String ?: return
+      if (eventCallId == callId) {
+        runOnUiThread {
+          if (!isFinishing) {
+            finishAndRemoveTask()
+          }
+        }
+      }
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     configureLockScreenWindow()
@@ -52,6 +74,14 @@ class IncomingCallActivity : Activity() {
     callId = intent.getStringExtra(EXTRA_CALL_ID) ?: ""
     val callerName = intent.getStringExtra(EXTRA_CALLER_NAME) ?: "Orca 秘书总机"
     val headline = intent.getStringExtra(EXTRA_HEADLINE) ?: "有重要事项需要你拍板"
+
+    VoiceCallEventHub.register(callEventListener)
+    // If ring was already canceled/answered before Activity finished starting, close cleanly.
+    val pending = VoiceCallEventHub.pendingIncomingCall
+    if (callId.isNotBlank() && pending != null && pending["callId"] == callId && pending["answered"] == true) {
+      finishAndRemoveTask()
+      return
+    }
 
     val root = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
@@ -112,6 +142,7 @@ class IncomingCallActivity : Activity() {
       setPadding(56, 28, 56, 28)
       setOnClickListener {
         dismissKeyguardIfNeeded()
+        VoiceCallEventHub.markPendingCallAnswered(callId)
         VoiceCallEventHub.onActivityAnswer?.invoke(callId)
         launchMainApp()
         finishAndRemoveTask()
@@ -127,6 +158,11 @@ class IncomingCallActivity : Activity() {
     root.addView(headlineView)
     root.addView(buttonRow)
     setContentView(root)
+  }
+
+  override fun onDestroy() {
+    VoiceCallEventHub.unregister(callEventListener)
+    super.onDestroy()
   }
 
   private fun configureLockScreenWindow() {

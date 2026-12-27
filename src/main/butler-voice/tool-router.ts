@@ -178,6 +178,8 @@ async function handleSendToMainAgent(
   }
 }
 
+const MAX_OUTBOUND_DELAY_SECONDS = 7 * 24 * 3600
+
 async function handlePlaceOrScheduleCall(
   toolName: 'place_call' | 'schedule_callback',
   args: Record<string, unknown>,
@@ -194,7 +196,7 @@ async function handlePlaceOrScheduleCall(
     typeof args.delayMinutes === 'number' && Number.isFinite(args.delayMinutes)
       ? args.delayMinutes
       : undefined
-  const delaySeconds =
+  const unclampedSeconds =
     rawSeconds !== undefined
       ? Math.max(0, Math.round(rawSeconds))
       : rawMinutes !== undefined
@@ -202,6 +204,7 @@ async function handlePlaceOrScheduleCall(
         : toolName === 'schedule_callback'
           ? 300
           : 0
+  const delaySeconds = Math.min(MAX_OUTBOUND_DELAY_SECONDS, unclampedSeconds)
   if (!ctx.placeOutboundCall) {
     return {
       payload: { ok: false, error: '当前运行环境不支持总机主动外呼。' },

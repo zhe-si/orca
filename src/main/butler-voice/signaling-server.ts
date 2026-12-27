@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import type { Duplex } from 'node:stream'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { errorMessage } from '#shared/errors/error-message'
 import {
   isPrivateOrLoopbackHost,
   type ButlerVoiceConnectedDevice,
@@ -220,7 +221,7 @@ export class ButlerVoiceSignalingServer {
 
   async getCredentials(fallbackPublicWssUrl?: string): Promise<ButlerVoiceSignalingCredentials> {
     const envPort = Number(process.env.ORCA_VOICE_SIGNALING_PORT)
-    const preferredPort = Number.isInteger(envPort) && envPort > 0 && envPort < 65535 ? envPort : 0
+    const preferredPort = Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : 0
     const port = await this.ensureStarted(preferredPort)
     const urls = this.buildCandidateUrls(port, fallbackPublicWssUrl)
     const [primaryUrl, ...fallbackUrls] = urls
@@ -319,7 +320,8 @@ export class ButlerVoiceSignalingServer {
   }
 
   private buildCandidateUrls(port: number, fallbackPublicWssUrl?: string): string[] {
-    const hosts = discoverSignalingHosts(this.getNetworkInterfaces(), this.getEnvHost())
+    const envHost = this.getEnvHost()?.trim()
+    const hosts = discoverSignalingHosts(this.getNetworkInterfaces(), envHost)
     const seen = new Set<string>()
     const urls: string[] = []
     for (const host of hosts) {
@@ -329,8 +331,12 @@ export class ButlerVoiceSignalingServer {
           seen.add(url)
           urls.push(url)
         }
-      } catch {
-        // Skip invalid env override candidates without crashing discovery.
+      } catch (error) {
+        if (envHost && host === envHost) {
+          console.warn(
+            `[butler-voice] Ignoring invalid ORCA_VOICE_SIGNALING_HOST "${envHost}": ${errorMessage(error)}`
+          )
+        }
       }
     }
     if (fallbackPublicWssUrl) {
@@ -363,6 +369,30 @@ export class ButlerVoiceSignalingServer {
     }
   }
 
+  private evictStaleDuplicateClient(deviceName: string | undefined, remoteAddress: string): void {
+    const matchKey = deviceName ? `name:${deviceName}` : `addr:${remoteAddress}`
+    let oldest: SignalingClientRecord | null = null
+    for (const record of this.clients.values()) {
+      const recordKey = record.deviceName
+        ? `name:${record.deviceName}`
+        : `addr:${record.remoteAddress}`
+      if (recordKey !== matchKey) {
+        continue
+      }
+      if (!oldest || record.connectedAt < oldest.connectedAt) {
+        oldest = record
+      }
+    }
+    if (oldest) {
+      this.clients.delete(oldest.ws)
+      try {
+        oldest.ws.close(1000, 'replaced_by_reconnect')
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   private listen(preferredPort: number): Promise<number> {
     return new Promise<number>((resolve, reject) => {
       const httpServer = createServer((_req, res) => {
@@ -370,6 +400,11 @@ export class ButlerVoiceSignalingServer {
         res.end('Not found')
       })
       const wsServer = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 })
+      let settled = false
+
+      wsServer.on('error', (err) => {
+        console.warn(`[butler-voice] Signaling WebSocketServer error: ${err.message}`)
+      })
 
       httpServer.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
         const pathname = (req.url ?? '').split('?')[0]
@@ -383,6 +418,11 @@ export class ButlerVoiceSignalingServer {
           socket.destroy()
           return
         }
+        const remoteAddress = normalizeRemoteAddress(req.socket.remoteAddress)
+        const deviceName = readDeviceNameHeader(req)
+        if (this.clients.size >= MAX_SIGNALING_CLIENTS) {
+          this.evictStaleDuplicateClient(deviceName, remoteAddress)
+        }
         if (this.clients.size >= MAX_SIGNALING_CLIENTS) {
           socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
           socket.destroy()
@@ -392,9 +432,9 @@ export class ButlerVoiceSignalingServer {
           const record: SignalingClientRecord = {
             id: `sig_${randomUUID().slice(0, 8)}`,
             ws,
-            remoteAddress: normalizeRemoteAddress(req.socket.remoteAddress),
+            remoteAddress,
             connectedAt: Date.now(),
-            deviceName: readDeviceNameHeader(req),
+            deviceName,
             isAlive: true
           }
           this.clients.set(ws, record)
@@ -423,21 +463,32 @@ export class ButlerVoiceSignalingServer {
           ws.on('error', () => {
             this.removeClient(ws)
           })
-          ws.send(
-            JSON.stringify({
-              type: 'signaling.ready',
-              clientId: record.id,
-              connectedAt: record.connectedAt
-            })
-          )
+          try {
+            ws.send(
+              JSON.stringify({
+                type: 'signaling.ready',
+                clientId: record.id,
+                connectedAt: record.connectedAt
+              })
+            )
+          } catch {
+            this.removeClient(ws)
+            return
+          }
           this.notifyClientsChanged()
         })
       })
 
-      httpServer.once('error', (err) => {
-        reject(err)
+      httpServer.on('error', (err) => {
+        if (!settled) {
+          settled = true
+          reject(err)
+          return
+        }
+        console.warn(`[butler-voice] Signaling HTTP server error: ${err.message}`)
       })
       httpServer.listen(preferredPort, '0.0.0.0', () => {
+        settled = true
         const addr = httpServer.address()
         const port = typeof addr === 'object' && addr ? addr.port : preferredPort
         this.httpServer = httpServer

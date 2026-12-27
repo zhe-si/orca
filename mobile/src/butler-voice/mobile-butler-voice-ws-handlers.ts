@@ -16,7 +16,7 @@ import type { MobileVoiceAudioBridge } from './mobile-voice-audio-bridge'
 import { butlerVoiceToolExecute, runButlerVoiceOp } from './mobile-butler-voice-operations'
 
 export type MobileRpcClientLike = Pick<RpcClient, 'sendRequest' | 'subscribe'> &
-  Partial<Pick<RpcClient, 'onStateChange' | 'getState'>>
+  Partial<Pick<RpcClient, 'onStateChange' | 'getState' | 'notifyForeground'>>
 
 export type MobileLiveCallRef = {
   callId: string

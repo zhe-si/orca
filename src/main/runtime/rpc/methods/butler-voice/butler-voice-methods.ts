@@ -172,7 +172,7 @@ export const BUTLER_VOICE_METHODS = [
     share: 'not-shared',
     callers: { phone: 'execution-host', teammate: 'refused' },
     params: ButlerVoiceEventsSubscribeParams,
-    handler: (params, { runtime, signal, connectionId, requestId, clientKind, windowKey }, emit) =>
+    handler: (params, { runtime, signal, connectionId, requestId, clientKind }, emit) =>
       new Promise<void>((resolve) => {
         if (signal?.aborted) {
           resolve()
@@ -183,7 +183,7 @@ export const BUTLER_VOICE_METHODS = [
           !params.callId &&
           params.role !== 'desktop' &&
           params.role !== 'call' &&
-          (clientKind === 'mobile' || params.role === 'mobile' || !windowKey)
+          (clientKind === 'mobile' || params.role === 'mobile')
         const stopListening = runtime.parts.butlerVoice.subscribeEvents(
           (event) => {
             if (

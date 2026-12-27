@@ -1,12 +1,12 @@
-import {
-  isPrivateOrLoopbackHost,
-  type ButlerVoicePlaceOutboundCallResult,
-  type ButlerVoiceSignalingCredentials,
-  type ButlerVoiceSignalingStatus
+import { errorMessage } from '../../../src/shared/errors/error-message'
+import type {
+  ButlerVoicePlaceOutboundCallResult,
+  ButlerVoiceSignalingCredentials,
+  ButlerVoiceSignalingStatus
 } from '../../../src/packages/butler-voice/src'
 import { OrcaVoiceCall } from '../../modules/orca-voice-call/src'
-import { translate } from '../i18n/mobile-i18n'
 import { loadHostCatalog, peekHosts } from '../host-catalog/host-store'
+import { translate } from '../i18n/mobile-i18n'
 import {
   butlerVoicePlaceCall,
   butlerVoiceSignalingCredsRead,
@@ -14,11 +14,30 @@ import {
   runButlerVoiceOp
 } from './mobile-butler-voice-operations'
 import {
+  extractSignalingHostLabel,
+  mergeSignalingCandidates,
+  parseNativeIncomingCall,
+  waitForMobileRpcConnected
+} from './mobile-butler-voice-signaling-protocol'
+import {
   emitMobileVoiceSnapshot,
   type MobileNativeSignalingState
 } from './mobile-butler-voice-store'
 import type { MobileRpcClientLike } from './mobile-butler-voice-ws-handlers'
 import { ensureAndroidVoiceCallPermissions } from './mobile-voice-permissions'
+
+export {
+  extractSignalingHostLabel,
+  mergeSignalingCandidates,
+  parseNativeIncomingCall,
+  waitForMobileRpcConnected
+}
+
+const SIGNALING_RETRY_DELAYS_MS = [2_000, 5_000, 15_000] as const
+
+let inFlightSignalingSync: Promise<boolean> | null = null
+let signalingRetryTimer: ReturnType<typeof setTimeout> | null = null
+let signalingRetryCount = 0
 
 function normalizeSignalingState(raw: unknown): MobileNativeSignalingState {
   switch (raw) {
@@ -73,79 +92,79 @@ async function resolvePairedHostEndpoint(hostId?: string | null): Promise<string
   }
 }
 
-function buildHostEndpointSignalingUrl(endpoint: string | null, port: number): string | null {
-  if (!endpoint || port <= 0) {
-    return null
+export function cancelMobileSignalingRetry(): void {
+  if (signalingRetryTimer !== null) {
+    clearTimeout(signalingRetryTimer)
+    signalingRetryTimer = null
   }
-  try {
-    const parsed = new URL(endpoint)
-    if (!isPrivateOrLoopbackHost(parsed.hostname)) {
-      return null
-    }
-    return `ws://${parsed.hostname}:${port}/v1/butler-voice/signaling`
-  } catch {
-    return null
-  }
-}
-
-export function mergeSignalingCandidates(
-  creds: ButlerVoiceSignalingCredentials,
-  pairedHostEndpoint: string | null
-): { primaryUrl: string; fallbackUrl?: string; fallbackUrls: string[] } {
-  const seen = new Set<string>([creds.primaryUrl])
-  const fallbackUrls: string[] = []
-  const append = (candidate: string | null | undefined): void => {
-    const clean = candidate?.trim()
-    if (!clean || seen.has(clean)) {
-      return
-    }
-    seen.add(clean)
-    fallbackUrls.push(clean)
-  }
-  for (const url of creds.fallbackUrls ?? []) {
-    append(url)
-  }
-  append(creds.fallbackUrl)
-  // Always include the exact paired RPC endpoint IP as a proven-reachable candidate.
-  append(buildHostEndpointSignalingUrl(pairedHostEndpoint, creds.port))
-  return {
-    primaryUrl: creds.primaryUrl,
-    ...(fallbackUrls[0] ? { fallbackUrl: fallbackUrls[0] } : {}),
-    fallbackUrls
-  }
+  signalingRetryCount = 0
 }
 
 /**
- * Starts or refreshes the native Android Foreground Service WebSocket signaling channel.
+ * Single-flight native Android Foreground Service signaling sync with bounded backoff retries.
  * Runs 100% natively in VoiceCallSignalingService.kt so backgrounding React Native never drops it.
  */
-export async function syncMobileSignalingKeepAlive(
+export function syncMobileSignalingKeepAlive(
   rpcClient: MobileRpcClientLike | null,
-  hostId?: string | null
+  hostId?: string | null,
+  options?: { resetRetries?: boolean }
 ): Promise<boolean> {
   if (!rpcClient) {
-    return false
+    return Promise.resolve(false)
   }
-  void refreshMobileHostSignalingStatus(rpcClient)
-  if (!OrcaVoiceCall) {
-    return false
+  if (options?.resetRetries) {
+    cancelMobileSignalingRetry()
   }
-  await ensureAndroidVoiceCallPermissions()
-  try {
-    const raw = await runButlerVoiceOp(butlerVoiceSignalingCredsRead, rpcClient, undefined)
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: butlerVoice.getSignalingCredentials returns ButlerVoiceSignalingCredentials.
-    const creds = raw as ButlerVoiceSignalingCredentials
-    const pairedEndpoint = await resolvePairedHostEndpoint(hostId)
-    const merged = mergeSignalingCandidates(creds, pairedEndpoint)
-    return OrcaVoiceCall.startSignalingService({
-      primaryUrl: merged.primaryUrl,
-      fallbackUrl: merged.fallbackUrl,
-      fallbackUrls: merged.fallbackUrls,
-      authHeader: creds.authHeader
-    })
-  } catch {
-    return false
+  if (inFlightSignalingSync) {
+    return inFlightSignalingSync
   }
+  const run = (async (): Promise<boolean> => {
+    void refreshMobileHostSignalingStatus(rpcClient)
+    if (!OrcaVoiceCall) {
+      return false
+    }
+    await ensureAndroidVoiceCallPermissions()
+    try {
+      const raw = await runButlerVoiceOp(butlerVoiceSignalingCredsRead, rpcClient, undefined)
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: butlerVoice.getSignalingCredentials returns ButlerVoiceSignalingCredentials.
+      const creds = raw as ButlerVoiceSignalingCredentials
+      const pairedEndpoint = await resolvePairedHostEndpoint(hostId)
+      const merged = mergeSignalingCandidates(creds, pairedEndpoint)
+      const started = OrcaVoiceCall.startSignalingService({
+        primaryUrl: merged.primaryUrl,
+        fallbackUrl: merged.fallbackUrl,
+        fallbackUrls: merged.fallbackUrls,
+        authHeader: creds.authHeader
+      })
+      if (started) {
+        cancelMobileSignalingRetry()
+      }
+      return started
+    } catch (error) {
+      emitMobileVoiceSnapshot({
+        signalingError: errorMessage(error)
+      })
+      if (signalingRetryCount < SIGNALING_RETRY_DELAYS_MS.length) {
+        const delayMs = SIGNALING_RETRY_DELAYS_MS[signalingRetryCount]
+        signalingRetryCount += 1
+        if (signalingRetryTimer !== null) {
+          clearTimeout(signalingRetryTimer)
+        }
+        signalingRetryTimer = setTimeout(() => {
+          signalingRetryTimer = null
+          void syncMobileSignalingKeepAlive(rpcClient, hostId)
+        }, delayMs)
+      }
+      return false
+    }
+  })()
+  inFlightSignalingSync = run
+  void run.finally(() => {
+    if (inFlightSignalingSync === run) {
+      inFlightSignalingSync = null
+    }
+  })
+  return run
 }
 
 export async function refreshMobileHostSignalingStatus(

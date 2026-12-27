@@ -16,6 +16,36 @@ import { subscribeDesktopVoiceEvents } from './butler-voice-session-mount'
 
 const LOCAL_TARGET = { kind: 'local' as const }
 
+async function fetchSignalingStatus(): Promise<ButlerVoiceSignalingStatus | null> {
+  try {
+    return await callRuntimeRpc<ButlerVoiceSignalingStatus>(
+      LOCAL_TARGET,
+      'butlerVoice.getSignalingStatus'
+    )
+  } catch {
+    return null
+  }
+}
+
+async function invokeTestPhoneCall(payload: {
+  title: string
+  reason: string
+  greeting: string
+}): Promise<
+  { ok: true; receipt: ButlerVoicePlaceOutboundCallResult } | { ok: false; message: string }
+> {
+  try {
+    const receipt = await callRuntimeRpc<ButlerVoicePlaceOutboundCallResult>(
+      LOCAL_TARGET,
+      'butlerVoice.placeCall',
+      payload
+    )
+    return { ok: true, receipt }
+  } catch (error) {
+    return { ok: false, message: errorMessage(error) }
+  }
+}
+
 function formatHhMm(hour: number, minute: number): string {
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
 }
@@ -79,7 +109,7 @@ function SwitchboardSignalingStatusBar({
       : rpcCount > 0
         ? t(
             'butlerVoice.settings.signalingForegroundOnly',
-            'Foreground RPC only ({{count}}) · background signaling offline',
+            'Foreground only ({{count}}) · background keep-alive offline',
             { count: rpcCount }
           )
         : t('butlerVoice.settings.signalingOffline', 'Keep-alive signaling offline (0 phones)')
@@ -152,17 +182,11 @@ export function ButlerVoiceSwitchboardCard({
 
   const refreshStatus = useCallback(async () => {
     setRefreshingStatus(true)
-    try {
-      const next = await callRuntimeRpc<ButlerVoiceSignalingStatus>(
-        LOCAL_TARGET,
-        'butlerVoice.getSignalingStatus'
-      )
+    const next = await fetchSignalingStatus()
+    if (next) {
       setSignalingStatus(next)
-    } catch {
-      // Ignore transient RPC read errors while runtime initializes.
-    } finally {
-      setRefreshingStatus(false)
     }
+    setRefreshingStatus(false)
   }, [])
 
   useEffect(() => {
@@ -188,49 +212,54 @@ export function ButlerVoiceSwitchboardCard({
 
   const handleTestPhoneCall = async (): Promise<void> => {
     setTestingCall(true)
-    try {
-      const receipt = await callRuntimeRpc<ButlerVoicePlaceOutboundCallResult>(
-        LOCAL_TARGET,
-        'butlerVoice.placeCall',
-        {
-          title: t('butlerVoice.settings.testCallTitle', 'Switchboard Test Call'),
-          reason: t(
-            'butlerVoice.settings.testCallReason',
-            'One-click test call from desktop to verify phone ringing and answer flow.'
-          ),
-          greeting: t(
-            'butlerVoice.settings.testCallGreeting',
-            'Boss, this is a one-click test call from desktop. Hearing me confirms your incoming call channel is working.'
-          )
-        }
+    const outcome = await invokeTestPhoneCall({
+      title: t('butlerVoice.settings.testCallTitle', 'Switchboard Test Call'),
+      reason: t(
+        'butlerVoice.settings.testCallReason',
+        'One-click test call from desktop to verify phone ringing and answer flow.'
+      ),
+      greeting: t(
+        'butlerVoice.settings.testCallGreeting',
+        'Boss, this is a one-click test call from desktop. Hearing me confirms your incoming call channel is working.'
       )
-      void refreshStatus()
-      if (!receipt.ok) {
-        toast.error(
-          receipt.error ||
-            t(
-              'butlerVoice.settings.testCallNoDevice',
-              'No connected phone keep-alive signaling channel found (0 devices).'
-            )
-        )
-        return
-      }
-      if (receipt.warning) {
-        toast.warning(receipt.warning)
-        return
-      }
+    })
+    setTestingCall(false)
+    if (!outcome.ok) {
+      toast.error(outcome.message)
+      return
+    }
+    const { receipt } = outcome
+    void refreshStatus()
+    if (!receipt.ok) {
+      toast.error(
+        receipt.error ||
+          t(
+            'butlerVoice.settings.testCallNoDevice',
+            'No connected phone keep-alive signaling channel found (0 devices).'
+          )
+      )
+      return
+    }
+    if (receipt.status === 'injected') {
       toast.success(
         t(
-          'butlerVoice.settings.testCallSent',
-          'Test incoming call sent to {{count}} connected phone(s).',
-          { count: Math.max(receipt.signalingClientCount, receipt.rpcSubscriberCount) }
+          'butlerVoice.settings.testCallInjected',
+          'You are already on a call; test notice was injected into the active conversation.'
         )
       )
-    } catch (error) {
-      toast.error(errorMessage(error))
-    } finally {
-      setTestingCall(false)
+      return
     }
+    if (receipt.warning) {
+      toast.warning(receipt.warning)
+      return
+    }
+    toast.success(
+      t(
+        'butlerVoice.settings.testCallSent',
+        'Test incoming call sent to {{count}} connected phone(s).',
+        { count: Math.max(receipt.signalingClientCount, receipt.rpcSubscriberCount) }
+      )
+    )
   }
 
   return (
