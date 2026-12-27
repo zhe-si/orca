@@ -26,7 +26,16 @@ export type AudioRouteState = {
 export type VoiceCallSignalingConfig = {
   primaryUrl: string
   fallbackUrl?: string
+  fallbackUrls?: string[]
   authHeader?: string
+}
+
+export type VoiceCallSignalingStateSnapshot = {
+  state: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'
+  activeUrl: string
+  candidateCount: number
+  lastError: string
+  connectedAtMs: number
 }
 
 export type OrcaVoiceCallNativeModule = {
@@ -42,6 +51,7 @@ export type OrcaVoiceCallNativeModule = {
   endCall(callId: string): boolean
   startSignalingService(config: VoiceCallSignalingConfig): boolean
   stopSignalingService(): boolean
+  getSignalingState?: () => VoiceCallSignalingStateSnapshot
   setCallAudioActive(active: boolean): boolean
   allowSpeakerphoneOverride(allow: boolean): boolean
   getAudioRouteState(): AudioRouteState

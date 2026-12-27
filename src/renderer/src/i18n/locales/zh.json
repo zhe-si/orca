@@ -36796,7 +36796,18 @@
       "disabled": "已关闭",
       "switchboardSaved": "秘书总机勿扰与来电规则已更新。",
       "dndStartTime": "勿扰开始时间",
-      "dndEndTime": "勿扰结束时间"
+      "dndEndTime": "勿扰结束时间",
+      "signalingOnline": "保活信令已连：{{count}} 台手机（在线）",
+      "signalingForegroundOnly": "仅前台在线（{{count}} 台）· 后台信令未连",
+      "signalingOffline": "保活信令未连（0 台手机）",
+      "refreshSignaling": "刷新保活信令连接状态",
+      "testPhoneCallButton": "立即测试手机来电",
+      "testingPhoneCall": "正在拨打手机…",
+      "testCallSent": "已向 {{count}} 台已连手机发起测试来电振铃。",
+      "testCallNoDevice": "当前未检测到已连接的保活信令手机（0 台），无法振铃。",
+      "testCallTitle": "秘书总机来电测试",
+      "testCallReason": "这是一通桌面端发起的一键测试来电，验证手机振铃与语音秘书接听链路是否正常。",
+      "testCallGreeting": "老板，这是电脑端发起的一键测试来电，听到我说话就说明来电链路已经完全打通啦！"
     },
     "handoff": {
       "sentToMobile": "通话已转到手机，请在 30 秒内点击手机端接续。",

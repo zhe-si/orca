@@ -35,10 +35,27 @@ export type ButlerVoiceClientSessionAuth = {
   voice: string
 }
 
+export type ButlerVoiceConnectedDevice = {
+  id: string
+  remoteAddress: string
+  connectedAt: number
+  deviceName?: string
+}
+
 export type ButlerVoiceSignalingCredentials = {
   primaryUrl: string
   fallbackUrl?: string
+  fallbackUrls?: string[]
   authHeader: string
+  port: number
+}
+
+export type ButlerVoiceSignalingStatus = {
+  signalingClientCount: number
+  rpcSubscriberCount: number
+  connectedDevices: ButlerVoiceConnectedDevice[]
+  primaryUrl?: string
+  fallbackUrls: string[]
   port: number
 }
 
@@ -109,7 +126,7 @@ export const DEFAULT_SWITCHBOARD_CONFIG: ButlerVoiceSwitchboardConfig = {
 
 export type ButlerVoiceSwitchboardAgendaItem = {
   id: string
-  source: 'needs_you' | 'scheduled_callback' | 'subscribed_task'
+  source: 'needs_you' | 'scheduled_callback' | 'subscribed_task' | 'outbound_call'
   priority: 'P0' | 'P1'
   botId?: string
   botName?: string
@@ -138,10 +155,44 @@ export type ButlerVoiceScheduledCallback = {
   itemUid?: string
   itemRef?: string
   botId?: string
+  sessionId?: string
+  worktreeId?: string
   title: string
   reason: string
+  greeting?: string
   fireAt: number
   createdAt: number
+  bypassDnd?: boolean
+  bypassDesktopAway?: boolean
+  bypassSwitchboardDisabled?: boolean
+}
+
+export type ButlerVoicePlaceOutboundCallInput = {
+  title: string
+  reason: string
+  greeting?: string
+  delaySeconds?: number
+  bypassDnd?: boolean
+  bypassDesktopAway?: boolean
+  bypassSwitchboardDisabled?: boolean
+  sessionId?: string
+  worktreeId?: string
+  botId?: string
+  itemUid?: string
+  itemRef?: string
+}
+
+export type ButlerVoicePlaceOutboundCallResult = {
+  ok: boolean
+  status: 'ringing' | 'scheduled' | 'injected' | 'no_device' | 'suppressed'
+  callId: string
+  callbackId?: string
+  scheduledForMs?: number
+  signalingClientCount: number
+  rpcSubscriberCount: number
+  connectedDevices: ButlerVoiceConnectedDevice[]
+  warning?: string
+  error?: string
 }
 
 export type ButlerVoiceMissedCallCard = {
@@ -209,6 +260,10 @@ export type ButlerVoiceRuntimeEvent =
       type: 'handoff-claimed'
       handoffId: string
       claimedBy: 'desktop' | 'mobile'
+    }
+  | {
+      type: 'signaling-status'
+      status: ButlerVoiceSignalingStatus
     }
   | { type: 'end' }
 

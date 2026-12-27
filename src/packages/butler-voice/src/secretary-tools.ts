@@ -165,6 +165,43 @@ export const BUTLER_VOICE_TOOLS: readonly VoiceToolDefinition[] = [
     }
   },
   {
+    name: 'schedule_callback',
+    description:
+      '当老板要求几分钟或几秒后再打回拨电话（例如“5分钟后打给我提醒开会”“30秒后回拨测试一下”）时调用。默认穿透勿扰时段和电脑在线状态，到点准时响铃。',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '回拨提醒主题' },
+        reason: { type: 'string', description: '回拨原因或具体要提醒老板的内容' },
+        delayMinutes: {
+          type: 'number',
+          description: '多少分钟后回拨（支持小数；若传了 delaySeconds 则以 delaySeconds 为准）'
+        },
+        delaySeconds: {
+          type: 'integer',
+          description: '多少秒后回拨（优先级高于 delayMinutes）'
+        },
+        greeting: { type: 'string', description: '可选来电接听后的开场白' }
+      },
+      required: ['title']
+    }
+  },
+  {
+    name: 'place_call',
+    description:
+      '显式向老板手机发起一通秘书总机来电（立即振铃或按 delaySeconds 延迟回拨），默认穿透勿扰与离桌限制，并返回真实设备送达回执。',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '来电主题' },
+        reason: { type: 'string', description: '来电原因或汇报内容' },
+        greeting: { type: 'string', description: '可选接通后的开场白' },
+        delaySeconds: { type: 'integer', description: '可选延迟秒数，0 或省略表示立刻拨出' }
+      },
+      required: ['title']
+    }
+  },
+  {
     name: 'end_voice_call',
     description:
       '当老板明确表示要结束通话（如“行先这样”“挂了吧”“没事了”）时调用：先简短道别，调用后客户端将在播报排空后优雅挂断并自动回写纪要。',
@@ -181,7 +218,9 @@ const MUTATING_TOOLS = new Set<string>([
   'act_on_item',
   'dispatch_background_research',
   'send_to_main_agent',
-  'subscribe_task_call'
+  'subscribe_task_call',
+  'schedule_callback',
+  'place_call'
 ])
 
 export function isMutatingToolCall(toolName: string, args: Record<string, unknown>): boolean {

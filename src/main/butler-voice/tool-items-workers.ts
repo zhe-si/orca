@@ -1,5 +1,7 @@
 import type {
   ButlerVoiceCompanionCard,
+  ButlerVoicePlaceOutboundCallInput,
+  ButlerVoicePlaceOutboundCallResult,
   ButlerVoiceRuntimeEvent,
   ButlerVoiceSessionTarget,
   injectVoiceSessionContext
@@ -26,6 +28,9 @@ export type ToolRouterContext = {
     sessionId?: string
     worktreeId?: string
   }) => Promise<unknown>
+  placeOutboundCall?: (
+    input: ButlerVoicePlaceOutboundCallInput
+  ) => Promise<ButlerVoicePlaceOutboundCallResult>
 }
 
 export function asString(value: unknown): string | undefined {

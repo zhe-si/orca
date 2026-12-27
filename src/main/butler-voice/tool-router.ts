@@ -178,6 +178,59 @@ async function handleSendToMainAgent(
   }
 }
 
+async function handlePlaceOrScheduleCall(
+  toolName: 'place_call' | 'schedule_callback',
+  args: Record<string, unknown>,
+  ctx: ToolRouterContext
+): Promise<{ payload: unknown; summary: string; refs: string[] }> {
+  const title = asString(args.title) ?? '语音秘书回拨提醒'
+  const reason = asString(args.reason) ?? title
+  const greeting = asString(args.greeting)
+  const rawSeconds =
+    typeof args.delaySeconds === 'number' && Number.isFinite(args.delaySeconds)
+      ? args.delaySeconds
+      : undefined
+  const rawMinutes =
+    typeof args.delayMinutes === 'number' && Number.isFinite(args.delayMinutes)
+      ? args.delayMinutes
+      : undefined
+  const delaySeconds =
+    rawSeconds !== undefined
+      ? Math.max(0, Math.round(rawSeconds))
+      : rawMinutes !== undefined
+        ? Math.max(1, Math.round(rawMinutes * 60))
+        : toolName === 'schedule_callback'
+          ? 300
+          : 0
+  if (!ctx.placeOutboundCall) {
+    return {
+      payload: { ok: false, error: '当前运行环境不支持总机主动外呼。' },
+      summary: '当前环境未挂载总机外呼能力',
+      refs: []
+    }
+  }
+  const receipt = await ctx.placeOutboundCall({
+    title,
+    reason,
+    greeting,
+    delaySeconds,
+    bypassDnd: true,
+    bypassDesktopAway: true,
+    bypassSwitchboardDisabled: true,
+    sessionId: ctx.target.sessionId,
+    worktreeId: ctx.target.worktreeId,
+    botId: ctx.target.botId
+  })
+  const ref = receipt.callbackId ?? receipt.callId
+  const summary =
+    receipt.status === 'scheduled'
+      ? `已预约 ${delaySeconds} 秒后回拨「${title}」（当前在线保活手机 ${receipt.signalingClientCount} 台）`
+      : receipt.ok
+        ? `已发起主动来电「${title}」（在线保活手机 ${receipt.signalingClientCount} 台）`
+        : `外呼未送达：${receipt.error ?? '无在线设备'}`
+  return { payload: receipt, summary, refs: ref ? [ref] : [] }
+}
+
 /** Routes a single real-time voice tool call to Orca's live runtime services. */
 export async function executeButlerVoiceTool(
   toolCallId: string,
@@ -261,6 +314,14 @@ export async function executeButlerVoiceTool(
         const sub = await ctx.subscribeTaskCall?.({ label, sessionId, worktreeId })
         payload = { ok: true, subscription: sub ?? { label, sessionId, worktreeId } }
         summary = `已登记任务「${label}」完成后总机主动致电`
+        break
+      }
+      case 'schedule_callback':
+      case 'place_call': {
+        const res = await handlePlaceOrScheduleCall(name, args, ctx)
+        payload = res.payload
+        summary = res.summary
+        refs = res.refs
         break
       }
       case 'end_voice_call': {

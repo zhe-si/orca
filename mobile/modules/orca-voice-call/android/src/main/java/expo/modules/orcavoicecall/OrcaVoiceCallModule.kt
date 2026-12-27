@@ -87,9 +87,16 @@ class OrcaVoiceCallModule : Module() {
       val ctx = appContext.reactContext?.applicationContext ?: return@Function false
       val primaryUrl = config["primaryUrl"] as? String ?: return@Function false
       val fallbackUrl = config["fallbackUrl"] as? String
+      val rawFallbackUrls = config["fallbackUrls"] as? List<*>
+      val fallbackUrls = rawFallbackUrls?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+        ?: emptyList()
       val authHeader = config["authHeader"] as? String
-      VoiceCallSignalingService.start(ctx, primaryUrl, fallbackUrl, authHeader)
+      VoiceCallSignalingService.start(ctx, primaryUrl, fallbackUrl, fallbackUrls, authHeader)
       true
+    }
+
+    Function("getSignalingState") {
+      VoiceCallSignalingService.currentStateSnapshot
     }
 
     Function("stopSignalingService") {

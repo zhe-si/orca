@@ -6,6 +6,7 @@ import {
   ButlerVoiceExecuteToolParams,
   ButlerVoiceFinishCallParams,
   ButlerVoiceInitiateHandoffParams,
+  ButlerVoicePlaceCallParams,
   ButlerVoiceRegisterCallParams,
   ButlerVoiceSaveConfigParams,
   ButlerVoiceSaveSwitchboardConfigParams,
@@ -114,6 +115,26 @@ export const BUTLER_VOICE_METHODS = [
     handler: (_params, { runtime }) => runtime.parts.butlerVoice.getSignalingCredentials()
   }),
   defineMethod({
+    name: 'butlerVoice.getSignalingStatus',
+    permission: 'workspace',
+    share: 'not-shared',
+    callers: { phone: 'execution-host', teammate: 'refused' },
+    params: null,
+    handler: (_params, { runtime }) => runtime.parts.butlerVoice.getSignalingStatus()
+  }),
+  defineMethod({
+    name: 'butlerVoice.placeCall',
+    permission: 'workspace',
+    share: 'not-shared',
+    callers: { phone: 'execution-host', teammate: 'refused' },
+    params: ButlerVoicePlaceCallParams,
+    handler: (params, { runtime }) =>
+      runtime.parts.butlerVoice.placeOutboundCall({
+        ...params,
+        reason: params.reason ?? ''
+      })
+  }),
+  defineMethod({
     name: 'butlerVoice.buildSessionBrief',
     permission: 'workspace',
     share: 'not-shared',
@@ -151,24 +172,32 @@ export const BUTLER_VOICE_METHODS = [
     share: 'not-shared',
     callers: { phone: 'execution-host', teammate: 'refused' },
     params: ButlerVoiceEventsSubscribeParams,
-    handler: (params, { runtime, signal, connectionId, requestId }, emit) =>
+    handler: (params, { runtime, signal, connectionId, requestId, clientKind, windowKey }, emit) =>
       new Promise<void>((resolve) => {
         if (signal?.aborted) {
           resolve()
           return
         }
         const key = `butler-voice:${connectionId ?? 'local'}:${++eventSubSeq}`
-        const stopListening = runtime.parts.butlerVoice.subscribeEvents((event) => {
-          if (
-            params.callId &&
-            'callId' in event &&
-            event.type !== 'incoming-call-canceled' &&
-            event.callId !== params.callId
-          ) {
-            return
-          }
-          emit(event)
-        })
+        const receivesIncomingCalls =
+          !params.callId &&
+          params.role !== 'desktop' &&
+          params.role !== 'call' &&
+          (clientKind === 'mobile' || params.role === 'mobile' || !windowKey)
+        const stopListening = runtime.parts.butlerVoice.subscribeEvents(
+          (event) => {
+            if (
+              params.callId &&
+              'callId' in event &&
+              event.type !== 'incoming-call-canceled' &&
+              event.callId !== params.callId
+            ) {
+              return
+            }
+            emit(event)
+          },
+          { receivesIncomingCalls }
+        )
         const close = (): void => runtime.cleanupSubscription(key)
         runtime.registerSubscriptionCleanup(
           key,

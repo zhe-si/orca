@@ -7,10 +7,18 @@ import type {
   ButlerVoiceIncomingCallEvent,
   ButlerVoiceMissedCallCard,
   ButlerVoiceSessionTarget,
+  ButlerVoiceSignalingStatus,
   ButlerVoiceToolExecutionRecord,
   ButlerVoiceTranscriptTurn,
   HandsFreeStandbyState
 } from '../../../src/packages/butler-voice/src'
+
+export type MobileNativeSignalingState =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'error'
 
 export type MobileButlerVoiceSnapshot = {
   callId: string | null
@@ -29,6 +37,10 @@ export type MobileButlerVoiceSnapshot = {
   pendingHandoff: ButlerVoiceHandoffPayload | null
   handsFree: HandsFreeStandbyState
   oemGuideOpen: boolean
+  signalingState: MobileNativeSignalingState
+  signalingUrl: string | null
+  signalingError: string | null
+  hostSignalingStatus: ButlerVoiceSignalingStatus | null
   lastSummary: ButlerVoiceCallSummaryResult | null
   errorMessage: string | null
 }
@@ -58,6 +70,10 @@ export const INITIAL_MOBILE_VOICE_SNAPSHOT: MobileButlerVoiceSnapshot = {
   pendingHandoff: null,
   handsFree: INITIAL_HANDS_FREE,
   oemGuideOpen: false,
+  signalingState: 'idle',
+  signalingUrl: null,
+  signalingError: null,
+  hostSignalingStatus: null,
   lastSummary: null,
   errorMessage: null
 }
@@ -67,6 +83,19 @@ const listeners = new Set<() => void>()
 
 export function getMobileVoiceSnapshot(): MobileButlerVoiceSnapshot {
   return snapshot
+}
+
+export function preservedStandbyFields(): Pick<
+  MobileButlerVoiceSnapshot,
+  'handsFree' | 'signalingState' | 'signalingUrl' | 'signalingError' | 'hostSignalingStatus'
+> {
+  return {
+    handsFree: snapshot.handsFree,
+    signalingState: snapshot.signalingState,
+    signalingUrl: snapshot.signalingUrl,
+    signalingError: snapshot.signalingError,
+    hostSignalingStatus: snapshot.hostSignalingStatus
+  }
 }
 
 export function emitMobileVoiceSnapshot(patch: Partial<MobileButlerVoiceSnapshot>): void {

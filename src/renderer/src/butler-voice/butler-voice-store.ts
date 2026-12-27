@@ -124,7 +124,7 @@ export function subscribeDesktopButlerVoiceHandoffs(
   handoffSubscriberRefs += 1
   if (handoffSubscriberRefs === 1) {
     const epoch = ++handoffSubEpoch
-    void subscribeDesktopVoiceEvents(runtimeTarget, {}, (event) => {
+    void subscribeDesktopVoiceEvents(runtimeTarget, { role: 'desktop' }, (event) => {
       if (event.type === 'handoff-offered' && event.handoff.direction === 'mobile-to-desktop') {
         useButlerVoiceCallStore.setState({ pendingHandoff: event.handoff })
       } else if (event.type === 'handoff-claimed') {

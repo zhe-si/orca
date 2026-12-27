@@ -41,7 +41,7 @@ export type DesktopLiveCallRuntime = {
 
 export async function subscribeDesktopVoiceEvents(
   runtimeTarget: RuntimeClientTarget,
-  params: { callId?: string },
+  params: { callId?: string; role?: 'mobile' | 'desktop' | 'call' },
   onEvent: (event: ButlerVoiceRuntimeEvent) => void
 ): Promise<(() => void) | null> {
   if (runtimeTarget.kind !== 'local' || typeof window.api?.runtime?.subscribe !== 'function') {

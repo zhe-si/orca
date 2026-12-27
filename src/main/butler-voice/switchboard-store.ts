@@ -113,10 +113,22 @@ function parseCallbackList(raw: unknown): ButlerVoiceScheduledCallback[] {
       ...(typeof obj.itemUid === 'string' ? { itemUid: obj.itemUid } : {}),
       ...(typeof obj.itemRef === 'string' ? { itemRef: obj.itemRef } : {}),
       ...(typeof obj.botId === 'string' ? { botId: obj.botId } : {}),
+      ...(typeof obj.sessionId === 'string' ? { sessionId: obj.sessionId } : {}),
+      ...(typeof obj.worktreeId === 'string' ? { worktreeId: obj.worktreeId } : {}),
       title: obj.title,
       reason: typeof obj.reason === 'string' ? obj.reason : '',
+      ...(typeof obj.greeting === 'string' && obj.greeting.trim()
+        ? { greeting: obj.greeting }
+        : {}),
       fireAt: obj.fireAt,
-      createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now()
+      createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now(),
+      ...(typeof obj.bypassDnd === 'boolean' ? { bypassDnd: obj.bypassDnd } : {}),
+      ...(typeof obj.bypassDesktopAway === 'boolean'
+        ? { bypassDesktopAway: obj.bypassDesktopAway }
+        : {}),
+      ...(typeof obj.bypassSwitchboardDisabled === 'boolean'
+        ? { bypassSwitchboardDisabled: obj.bypassSwitchboardDisabled }
+        : {})
     })
   }
   return out

@@ -1,32 +1,103 @@
-import { useState } from 'react'
-import { View } from 'react-native'
+import { useEffect, useState } from 'react'
+import { Text, View } from 'react-native'
+import { errorMessage } from '../../../src/shared/errors/error-message'
+import { OrcaVoiceCall, type OemPermissionStatus } from '../../modules/orca-voice-call/src'
 import { ListRow } from '../components/list/ListGroup'
 import { useMobileTranslation } from '../i18n/use-mobile-translation'
 import { SettingsSection } from '../settings/settings-screen-frame'
-import { spacing } from '../theme/mobile-theme'
+import { radii, spacing, type } from '../theme/mobile-theme'
 import { themedStyleSheet, useThemedStyles } from '../theme/themed-styles'
+import { useMobileColors } from '../theme/use-mobile-color-scheme'
 import {
+  refreshHostSignalingStatus,
   startMobileSignalingKeepAlive,
   startTimedHandsFreeStandby,
   stopTimedHandsFreeStandby,
+  testMobileIncomingCall,
   useMobileButlerVoiceSnapshot
 } from './mobile-butler-voice-controller'
 import { MobileOemPermissionGuide } from './MobileOemPermissionGuide'
 
+function MobileKeepAliveChecklistCard({
+  oemStatus
+}: {
+  oemStatus: OemPermissionStatus | null
+}): React.JSX.Element {
+  const t = useMobileTranslation()
+  const styles = useThemedStyles(stylesSheet)
+
+  return (
+    <View style={styles.checklistWrap}>
+      <View style={styles.checklistCard}>
+        <Text style={styles.checklistTitle}>
+          {t(
+            'butlerVoice.mobile.keepAliveChecklistTitle',
+            'OnePlus ColorOS / Huawei HarmonyOS Background Keep-Alive'
+          )}
+        </Text>
+        <Text style={styles.checklistLine}>
+          {t(
+            'butlerVoice.mobile.keepAliveChecklistOnePlus',
+            '• OnePlus ColorOS: set Battery to Unrestricted ({{batteryState}}) AND pull down to Lock the Orca Butler card in Recent Apps so ColorOS never freezes background sockets after 5s.',
+            {
+              batteryState: oemStatus?.batteryUnrestricted
+                ? t('butlerVoice.mobile.checkDone', 'OK')
+                : t('butlerVoice.mobile.checkNeeded', 'Action needed')
+            }
+          )}
+        </Text>
+        <Text style={styles.checklistLine}>
+          {t(
+            'butlerVoice.mobile.keepAliveChecklistHuawei',
+            '• Huawei HarmonyOS: disable auto-manage in App Launch (enable Auto-launch + Background), allow Battery Unrestricted, and enable Lock-screen / Background pop-ups.'
+          )}
+        </Text>
+      </View>
+    </View>
+  )
+}
+
 /**
  * Always-reachable mobile voice secretary controls mounted in Voice Settings:
- * timed hands-free standby (30m / 60m with real PCM RMS/VAD + ASR wake verification),
- * Android keep-alive signaling activation, and the OnePlus / Huawei 4-item permission guide.
+ * live keep-alive signaling status capsule, one-tap test incoming call, timed hands-free standby,
+ * and OnePlus ColorOS / Huawei HarmonyOS background keep-alive checklist & 4-item permission guide.
  */
 export function MobileButlerVoiceSettingsSection(): React.JSX.Element {
   const t = useMobileTranslation()
+  const colors = useMobileColors()
   const styles = useThemedStyles(stylesSheet)
   const voice = useMobileButlerVoiceSnapshot()
   const [guideOpen, setGuideOpen] = useState(false)
+  const [testingCall, setTestingCall] = useState(false)
   const [signalingNotice, setSignalingNotice] = useState<string | null>(null)
+  const [oemStatus, setOemStatus] = useState<OemPermissionStatus | null>(null)
+
+  useEffect(() => {
+    void refreshHostSignalingStatus()
+    if (OrcaVoiceCall) {
+      setOemStatus(OrcaVoiceCall.getOemPermissionStatus())
+    }
+  }, [])
+
+  const hostSignalingCount = voice.hostSignalingStatus?.signalingClientCount ?? 0
+  const nativeConnected = voice.signalingState === 'connected'
+  const signalingOnline = nativeConnected || hostSignalingCount > 0
+
+  const statusPillLabel = nativeConnected
+    ? t('butlerVoice.mobile.signalingPillConnected', 'Online · {{count}} phone(s)', {
+        count: Math.max(1, hostSignalingCount)
+      })
+    : voice.signalingState === 'connecting' || voice.signalingState === 'reconnecting'
+      ? t('butlerVoice.mobile.signalingPillReconnecting', 'Reconnecting…')
+      : hostSignalingCount > 0
+        ? t('butlerVoice.mobile.signalingPillHostCount', 'Host online ({{count}})', {
+            count: hostSignalingCount
+          })
+        : t('butlerVoice.mobile.signalingPillOffline', 'Offline (0)')
 
   const handleEnableSignaling = (): void => {
     void startMobileSignalingKeepAlive().then((ok) => {
+      void refreshHostSignalingStatus()
       setSignalingNotice(
         ok
           ? t('butlerVoice.mobile.signalingActive', 'Keep-alive switchboard channel active')
@@ -36,6 +107,42 @@ export function MobileButlerVoiceSettingsSection(): React.JSX.Element {
             )
       )
     })
+  }
+
+  const handleTestIncomingCall = (): void => {
+    if (testingCall) {
+      return
+    }
+    setTestingCall(true)
+    void testMobileIncomingCall()
+      .then((receipt) => {
+        void refreshHostSignalingStatus()
+        if (!receipt.ok) {
+          setSignalingNotice(
+            receipt.error ||
+              t(
+                'butlerVoice.mobile.testCallFailed',
+                'No connected phone signaling channel available to ring.'
+              )
+          )
+        } else if (receipt.warning) {
+          setSignalingNotice(receipt.warning)
+        } else {
+          setSignalingNotice(
+            t(
+              'butlerVoice.mobile.testCallRinging',
+              'Test call sent to {{count}} connected phone(s).',
+              { count: Math.max(receipt.signalingClientCount, receipt.rpcSubscriberCount) }
+            )
+          )
+        }
+      })
+      .catch((error: unknown) => {
+        setSignalingNotice(errorMessage(error))
+      })
+      .finally(() => {
+        setTestingCall(false)
+      })
   }
 
   return (
@@ -50,6 +157,50 @@ export function MobileButlerVoiceSettingsSection(): React.JSX.Element {
           )
         }
       >
+        <ListRow
+          key="signaling-status"
+          title={t('butlerVoice.mobile.signalingStatusRow', 'Keep-alive signaling channel')}
+          subtitle={
+            voice.signalingUrl
+              ? voice.signalingUrl
+              : voice.signalingError ||
+                t(
+                  'butlerVoice.mobile.signalingStatusHint',
+                  'Native Android foreground socket keeps incoming calls reachable in background.'
+                )
+          }
+          accessory={
+            <View
+              style={[
+                styles.statusPill,
+                { borderColor: signalingOnline ? colors.statusGreen : colors.borderSubtle }
+              ]}
+            >
+              <View
+                style={[
+                  styles.statusDot,
+                  { backgroundColor: signalingOnline ? colors.statusGreen : colors.textMuted }
+                ]}
+              />
+              <Text style={styles.statusPillText}>{statusPillLabel}</Text>
+            </View>
+          }
+          onPress={handleEnableSignaling}
+        />
+        <ListRow
+          key="test-incoming-call"
+          title={t('butlerVoice.mobile.testCallRow', 'Test phone incoming call now')}
+          subtitle={t(
+            'butlerVoice.mobile.testCallHint',
+            'Rings immediately bypassing DND to verify real lock-screen & headset ringing.'
+          )}
+          value={
+            testingCall
+              ? t('butlerVoice.mobile.testCallSending', 'Dialing…')
+              : t('butlerVoice.mobile.testCallAction', 'Ring now')
+          }
+          onPress={handleTestIncomingCall}
+        />
         <ListRow
           key="standby-30"
           title={t('butlerVoice.mobile.standby30Row', 'Hands-free standby (30 min)')}
@@ -99,6 +250,8 @@ export function MobileButlerVoiceSettingsSection(): React.JSX.Element {
         />
       </SettingsSection>
 
+      <MobileKeepAliveChecklistCard oemStatus={oemStatus} />
+
       {guideOpen ? (
         <View style={styles.guideWrap}>
           <MobileOemPermissionGuide visible onClose={() => setGuideOpen(false)} />
@@ -108,7 +261,47 @@ export function MobileButlerVoiceSettingsSection(): React.JSX.Element {
   )
 }
 
-const stylesSheet = themedStyleSheet(() => ({
+const stylesSheet = themedStyleSheet((colors) => ({
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 3,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    backgroundColor: colors.bgRaised
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: radii.pill
+  },
+  statusPillText: {
+    ...type.badge,
+    color: colors.textPrimary
+  },
+  checklistWrap: {
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.sm
+  },
+  checklistCard: {
+    borderRadius: radii.surface,
+    backgroundColor: colors.bgPanel,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    padding: spacing.sm,
+    gap: spacing.xs
+  },
+  checklistTitle: {
+    ...type.meta,
+    fontWeight: '600',
+    color: colors.textPrimary
+  },
+  checklistLine: {
+    ...type.meta,
+    color: colors.textSecondary
+  },
   guideWrap: {
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.md

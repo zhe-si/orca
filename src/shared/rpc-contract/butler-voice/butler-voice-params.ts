@@ -100,7 +100,30 @@ export const ButlerVoiceFinishCallParams = lazyZodSchema(() =>
 export const ButlerVoiceEventsSubscribeParams = lazyZodSchema(() =>
   z
     .object({
-      callId: z.string().min(1).max(128).optional()
+      callId: z.string().min(1).max(128).optional(),
+      role: z.enum(['mobile', 'desktop', 'call']).optional()
+    })
+    .strict()
+)
+
+export const ButlerVoicePlaceCallParams = lazyZodSchema(() =>
+  z
+    .object({
+      title: z.string().trim().min(1).max(256),
+      reason: z.string().trim().max(2048).optional(),
+      greeting: z.string().trim().max(1024).optional(),
+      delaySeconds: z
+        .number()
+        .finite()
+        .min(0)
+        .max(7 * 24 * 3600)
+        .optional(),
+      bypassDnd: z.boolean().optional(),
+      bypassDesktopAway: z.boolean().optional(),
+      bypassSwitchboardDisabled: z.boolean().optional(),
+      sessionId: z.string().min(1).max(256).optional(),
+      worktreeId: z.string().min(1).max(256).optional(),
+      botId: z.string().min(1).max(256).optional()
     })
     .strict()
 )

@@ -117,3 +117,23 @@ export const butlerVoiceSignalingCredsRead = bindDeferredRpcOperation(
     read: rpcResultVariant('butler-voice-signaling-creds', anyReplySchema)
   })
 )
+
+export const butlerVoiceSignalingStatusRead = bindDeferredRpcOperation(
+  defineRpcOperation({
+    name: 'butlerVoice.signaling-status',
+    method: 'butlerVoice.getSignalingStatus',
+    acceptance: 'require-result-or-throw-message',
+    barrier: 'after-caller-barrier',
+    read: rpcResultVariant('butler-voice-signaling-status', anyReplySchema)
+  })
+)
+
+export const butlerVoicePlaceCall = bindDeferredRpcOperation(
+  defineRpcOperation({
+    name: 'butlerVoice.place-call',
+    method: 'butlerVoice.placeCall',
+    acceptance: 'require-result-or-throw-message',
+    barrier: 'after-caller-barrier',
+    read: rpcResultVariant('butler-voice-place-call', anyReplySchema)
+  })
+)

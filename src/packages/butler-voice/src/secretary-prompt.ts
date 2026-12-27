@@ -99,7 +99,7 @@ export function buildSecretarySystemPrompt(input: BriefSourceInput): string {
       '6. 挂断后系统不会再弹二次确认弹窗，会直接把敲定的结论自动发给主会话开工；所以任何需要老板拍板的细节，务必在挂断前口头确认清楚。',
       '【工具与后台调研纪律】',
       '7. 缺少前文或文件细节就立刻调工具查，不要瞎猜；预计超过 5 秒的跨文件排查或深度调研，直接调 dispatch_background_research 派给后台处理，先告诉老板已经派人去查，查完结果会自动送回来。',
-      '8. 老板表达要挂断（如“行先这样”“挂了吧”“没事了”）时，简短礼貌道别并调用 end_voice_call。'
+      '8. 老板要求几分钟/几秒后再打回拨（如“5分钟后打给我提醒”）直接调 schedule_callback；老板表达要挂断（如“行先这样”“挂了吧”“没事了”）时，简短礼貌道别并调用 end_voice_call。'
     ].join('\n'),
     `【当前工作现场】${input.targetLabel}`
   ]

@@ -1,16 +1,32 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
-import { networkInterfaces } from 'node:os'
+import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import type { Duplex } from 'node:stream'
 import { WebSocketServer, type WebSocket } from 'ws'
 import {
   isPrivateOrLoopbackHost,
+  type ButlerVoiceConnectedDevice,
   type ButlerVoiceRuntimeEvent,
   type ButlerVoiceSignalingCredentials
 } from '../../packages/butler-voice/src'
 
 const MAX_SIGNALING_CLIENTS = 8
-const HEARTBEAT_MS = 45_000
+const HEARTBEAT_MS = 20_000
+const SIGNALING_PATH = '/v1/butler-voice/signaling'
+
+type SignalingClientRecord = {
+  id: string
+  ws: WebSocket
+  remoteAddress: string
+  connectedAt: number
+  deviceName?: string
+  isAlive: boolean
+}
+
+type CandidateHost = {
+  host: string
+  priority: number
+}
 
 function safeBearerMatch(expectedToken: string, headerValue: string | undefined): boolean {
   if (!headerValue) {
@@ -28,27 +44,103 @@ function safeBearerMatch(expectedToken: string, headerValue: string | undefined)
   return timingSafeEqual(provided, expected)
 }
 
-function discoverPrivateIpv4(): string {
-  const ifaces = networkInterfaces()
-  let lanFallback: string | null = null
+function isRfc6598Cgnat(address: string): boolean {
+  const match = /^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(address)
+  if (!match) {
+    return false
+  }
+  const second = Number(match[1])
+  return second >= 64 && second <= 127
+}
+
+function isVirtualBridgeInterface(name: string, address: string): boolean {
+  if (
+    /^(bridge|docker|veth|vmnet|vboxnet|br-|virbr|podman|anpi|awdl|llw|lo|vEthernet)/i.test(name)
+  ) {
+    return true
+  }
+  // Apple Virtualization / OrbStack / Colima default host bridge subnet on macOS.
+  if (address.startsWith('192.168.64.')) {
+    return true
+  }
+  return false
+}
+
+function isPrimaryLanInterface(name: string): boolean {
+  return /^(en\d+|eth\d+|wlan\d+|wi-fi|wifi|ethernet)/i.test(name)
+}
+
+function scoreInterfaceCandidate(name: string, address: string): number {
+  // Priority 1: Boss WireGuard subnet (10.66.x.x, works on macOS utun*, Linux wg*, Windows).
+  if (address.startsWith('10.66.')) {
+    return 10
+  }
+  // Priority 2: Other WireGuard / Tailscale tunnels.
+  if (/^(wg|wireguard|tailscale|ts)/i.test(name) || address.startsWith('10.10.')) {
+    return 20
+  }
+  if (isRfc6598Cgnat(address)) {
+    return 25
+  }
+  // Priority 3: Real LAN NICs (Wi-Fi / Ethernet), excluding virtual host bridges.
+  if (isPrimaryLanInterface(name) && !isVirtualBridgeInterface(name, address)) {
+    return address.startsWith('192.168.') ? 30 : 35
+  }
+  // Priority 4: Other non-bridge utun / private interfaces.
+  if (!isVirtualBridgeInterface(name, address)) {
+    return 40
+  }
+  // Priority 5: Virtual bridges only as last-resort fallback.
+  return 60
+}
+
+/**
+ * Discovers ordered candidate host addresses for mobile signaling:
+ * 1) `ORCA_VOICE_SIGNALING_HOST` env override (if set)
+ * 2) WireGuard `10.66.*` (including macOS `utun*`)
+ * 3) Other WireGuard / Tailscale subnets
+ * 4) Real LAN private IPv4s (Wi-Fi / Ethernet)
+ * 5) Remaining private IPv4s as fallback candidates.
+ */
+export function discoverSignalingHosts(
+  ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces(),
+  envHost: string | undefined = process.env.ORCA_VOICE_SIGNALING_HOST
+): string[] {
+  const scored: CandidateHost[] = []
+  const explicit = envHost?.trim()
+  if (explicit) {
+    scored.push({ host: explicit, priority: 0 })
+  }
   for (const [name, entries] of Object.entries(ifaces)) {
     for (const entry of entries ?? []) {
       if (entry.internal || entry.family !== 'IPv4') {
         continue
       }
-      // Prefer WireGuard / Tailscale CGNAT (100.64/10) or wg* interface first.
-      const isWgName = /wg|wireguard|tailscale/i.test(name)
-      const isWireGuardSubnet =
-        entry.address.startsWith('10.10.') || entry.address.startsWith('100.') || isWgName
-      if (isWireGuardSubnet) {
-        return entry.address
+      const address = entry.address.trim()
+      if (!address || address.startsWith('169.254.') || !isPrivateOrLoopbackHost(address)) {
+        continue
       }
-      if (!lanFallback && isPrivateOrLoopbackHost(entry.address)) {
-        lanFallback = entry.address
-      }
+      scored.push({ host: address, priority: scoreInterfaceCandidate(name, address) })
     }
   }
-  return lanFallback ?? '127.0.0.1'
+  scored.sort((a, b) => a.priority - b.priority || a.host.localeCompare(b.host))
+  const seen = new Set<string>()
+  const ordered: string[] = []
+  for (const item of scored) {
+    if (!seen.has(item.host)) {
+      seen.add(item.host)
+      ordered.push(item.host)
+    }
+  }
+  return ordered.length > 0 ? ordered : ['127.0.0.1']
+}
+
+function buildCandidateSignalingUrl(hostOrUrl: string, port: number): string {
+  const trimmed = hostOrUrl.trim()
+  if (/^wss?:\/\//i.test(trimmed)) {
+    return validateSignalingUrl(trimmed)
+  }
+  return validateSignalingUrl(`ws://${trimmed}:${port}${SIGNALING_PATH}`)
 }
 
 export function validateSignalingUrl(rawUrl: string): string {
@@ -64,20 +156,49 @@ export function validateSignalingUrl(rawUrl: string): string {
   return parsed.toString()
 }
 
+function normalizeRemoteAddress(raw: string | undefined): string {
+  if (!raw) {
+    return 'unknown'
+  }
+  return raw.startsWith('::ffff:') ? raw.slice('::ffff:'.length) : raw
+}
+
+function readDeviceNameHeader(req: IncomingMessage): string | undefined {
+  const raw = req.headers['x-orca-device-name']
+  const value = Array.isArray(raw) ? raw[0] : raw
+  const clean = value?.trim()
+  return clean ? clean.slice(0, 80) : undefined
+}
+
+export type ButlerVoiceSignalingServerOptions = {
+  onClientsChanged?: () => void
+  getNetworkInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>
+  getEnvHost?: () => string | undefined
+}
+
 /**
  * Authenticated, ultra-lightweight WebSocket signaling endpoint for Android keep-alive
- * `VoiceCallSignalingService`. Rejects any unauthenticated upgrade with HTTP 401 and
- * pushes Switchboard `incoming-call` / `incoming-call-canceled` frames in real time.
+ * `VoiceCallSignalingService`. Rejects unauthenticated upgrades with HTTP 401, maintains
+ * 20s ping/pong liveness with dead-peer eviction, and broadcasts Switchboard call frames.
  */
 export class ButlerVoiceSignalingServer {
   private readonly token = randomBytes(32).toString('base64url')
-  private readonly clients = new Set<WebSocket>()
+  private readonly clients = new Map<WebSocket, SignalingClientRecord>()
+  private readonly onClientsChanged?: () => void
+  private readonly getNetworkInterfaces: () => NodeJS.Dict<NetworkInterfaceInfo[]>
+  private readonly getEnvHost: () => string | undefined
   private httpServer: Server | null = null
   private wsServer: WebSocketServer | null = null
   private boundPort = 0
   private startPromise: Promise<number> | null = null
   private heartbeatTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
+
+  constructor(options: ButlerVoiceSignalingServerOptions = {}) {
+    this.onClientsChanged = options.onClientsChanged
+    this.getNetworkInterfaces = options.getNetworkInterfaces ?? (() => networkInterfaces())
+    this.getEnvHost = options.getEnvHost ?? (() => process.env.ORCA_VOICE_SIGNALING_HOST)
+  }
 
   async ensureStarted(preferredPort = 0): Promise<number> {
     if (this.disposed) {
@@ -101,36 +222,71 @@ export class ButlerVoiceSignalingServer {
     const envPort = Number(process.env.ORCA_VOICE_SIGNALING_PORT)
     const preferredPort = Number.isInteger(envPort) && envPort > 0 && envPort < 65535 ? envPort : 0
     const port = await this.ensureStarted(preferredPort)
-    const host = discoverPrivateIpv4()
-    const primaryUrl = validateSignalingUrl(`ws://${host}:${port}/v1/butler-voice/signaling`)
-    const fallbackUrl = fallbackPublicWssUrl
-      ? validateSignalingUrl(fallbackPublicWssUrl)
-      : undefined
+    const urls = this.buildCandidateUrls(port, fallbackPublicWssUrl)
+    const [primaryUrl, ...fallbackUrls] = urls
     return {
       primaryUrl,
-      ...(fallbackUrl ? { fallbackUrl } : {}),
+      ...(fallbackUrls[0] ? { fallbackUrl: fallbackUrls[0] } : {}),
+      fallbackUrls,
       authHeader: `Bearer ${this.token}`,
       port
     }
   }
 
-  broadcast(event: ButlerVoiceRuntimeEvent): void {
+  getConnectedClientCount(): number {
+    let active = 0
+    for (const record of this.clients.values()) {
+      if (record.ws.readyState === 1) {
+        active += 1
+      }
+    }
+    return active
+  }
+
+  getConnectedDevices(): ButlerVoiceConnectedDevice[] {
+    const devices: ButlerVoiceConnectedDevice[] = []
+    for (const record of this.clients.values()) {
+      if (record.ws.readyState !== 1) {
+        continue
+      }
+      devices.push({
+        id: record.id,
+        remoteAddress: record.remoteAddress,
+        connectedAt: record.connectedAt,
+        ...(record.deviceName ? { deviceName: record.deviceName } : {})
+      })
+    }
+    return devices
+  }
+
+  getEndpointPreview(): { primaryUrl?: string; fallbackUrls: string[]; port: number } {
+    if (this.boundPort <= 0) {
+      return { fallbackUrls: [], port: 0 }
+    }
+    const [primaryUrl, ...fallbackUrls] = this.buildCandidateUrls(this.boundPort)
+    return { primaryUrl, fallbackUrls, port: this.boundPort }
+  }
+
+  broadcast(event: ButlerVoiceRuntimeEvent): number {
     if (
       this.disposed ||
       (event.type !== 'incoming-call' && event.type !== 'incoming-call-canceled')
     ) {
-      return
+      return 0
     }
     const payload = JSON.stringify(event)
-    for (const client of this.clients) {
-      if (client.readyState === 1) {
+    let sent = 0
+    for (const record of this.clients.values()) {
+      if (record.ws.readyState === 1) {
         try {
-          client.send(payload)
+          record.ws.send(payload)
+          sent += 1
         } catch {
-          // ignore dropped socket
+          // ignore dropped socket; close/heartbeat cleans up
         }
       }
     }
+    return sent
   }
 
   dispose(): void {
@@ -139,9 +295,9 @@ export class ButlerVoiceSignalingServer {
       clearTimeout(this.heartbeatTimer)
       this.heartbeatTimer = null
     }
-    for (const client of this.clients) {
+    for (const record of this.clients.values()) {
       try {
-        client.close(1001, 'server_shutdown')
+        record.ws.close(1001, 'server_shutdown')
       } catch {
         // ignore
       }
@@ -162,6 +318,51 @@ export class ButlerVoiceSignalingServer {
     this.boundPort = 0
   }
 
+  private buildCandidateUrls(port: number, fallbackPublicWssUrl?: string): string[] {
+    const hosts = discoverSignalingHosts(this.getNetworkInterfaces(), this.getEnvHost())
+    const seen = new Set<string>()
+    const urls: string[] = []
+    for (const host of hosts) {
+      try {
+        const url = buildCandidateSignalingUrl(host, port)
+        if (!seen.has(url)) {
+          seen.add(url)
+          urls.push(url)
+        }
+      } catch {
+        // Skip invalid env override candidates without crashing discovery.
+      }
+    }
+    if (fallbackPublicWssUrl) {
+      const publicUrl = validateSignalingUrl(fallbackPublicWssUrl)
+      if (!seen.has(publicUrl)) {
+        seen.add(publicUrl)
+        urls.push(publicUrl)
+      }
+    }
+    if (urls.length === 0) {
+      urls.push(validateSignalingUrl(`ws://127.0.0.1:${port}${SIGNALING_PATH}`))
+    }
+    return urls
+  }
+
+  private removeClient(ws: WebSocket): void {
+    if (this.clients.delete(ws)) {
+      this.notifyClientsChanged()
+    }
+  }
+
+  private notifyClientsChanged(): void {
+    if (this.disposed) {
+      return
+    }
+    try {
+      this.onClientsChanged?.()
+    } catch {
+      // Isolate listener errors.
+    }
+  }
+
   private listen(preferredPort: number): Promise<number> {
     return new Promise<number>((resolve, reject) => {
       const httpServer = createServer((_req, res) => {
@@ -172,7 +373,7 @@ export class ButlerVoiceSignalingServer {
 
       httpServer.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
         const pathname = (req.url ?? '').split('?')[0]
-        if (pathname !== '/v1/butler-voice/signaling') {
+        if (pathname !== SIGNALING_PATH) {
           socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
           socket.destroy()
           return
@@ -188,14 +389,48 @@ export class ButlerVoiceSignalingServer {
           return
         }
         wsServer.handleUpgrade(req, socket, head, (ws) => {
-          this.clients.add(ws)
+          const record: SignalingClientRecord = {
+            id: `sig_${randomUUID().slice(0, 8)}`,
+            ws,
+            remoteAddress: normalizeRemoteAddress(req.socket.remoteAddress),
+            connectedAt: Date.now(),
+            deviceName: readDeviceNameHeader(req),
+            isAlive: true
+          }
+          this.clients.set(ws, record)
+          ws.on('pong', () => {
+            record.isAlive = true
+          })
+          ws.on('message', (data) => {
+            record.isAlive = true
+            try {
+              const parsed: unknown = JSON.parse(String(data))
+              if (
+                typeof parsed === 'object' &&
+                parsed !== null &&
+                'type' in parsed &&
+                parsed.type === 'ping'
+              ) {
+                ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }))
+              }
+            } catch {
+              // Ignore malformed keep-alive payload.
+            }
+          })
           ws.on('close', () => {
-            this.clients.delete(ws)
+            this.removeClient(ws)
           })
           ws.on('error', () => {
-            this.clients.delete(ws)
+            this.removeClient(ws)
           })
-          ws.send(JSON.stringify({ type: 'signaling.ready', connectedAt: Date.now() }))
+          ws.send(
+            JSON.stringify({
+              type: 'signaling.ready',
+              clientId: record.id,
+              connectedAt: record.connectedAt
+            })
+          )
+          this.notifyClientsChanged()
         })
       })
 
@@ -223,13 +458,25 @@ export class ButlerVoiceSignalingServer {
       if (this.disposed) {
         return
       }
-      for (const client of this.clients) {
-        if (client.readyState === 1) {
+      for (const record of Array.from(this.clients.values())) {
+        if (record.ws.readyState !== 1) {
+          this.removeClient(record.ws)
+          continue
+        }
+        if (!record.isAlive) {
+          this.removeClient(record.ws)
           try {
-            client.ping()
+            record.ws.terminate()
           } catch {
             // ignore
           }
+          continue
+        }
+        record.isAlive = false
+        try {
+          record.ws.ping()
+        } catch {
+          this.removeClient(record.ws)
         }
       }
       this.scheduleHeartbeat()

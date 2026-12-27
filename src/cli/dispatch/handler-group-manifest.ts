@@ -246,6 +246,11 @@ export const HANDLER_GROUPS: readonly HandlerGroup[] = [
     load: async () => (await import('../speech/speech.js')).SPEECH_HANDLERS
   },
   {
+    name: 'butler-voice',
+    keys: ['voice call', 'voice status'],
+    load: async () => (await import('../butler-voice/voice.js')).VOICE_HANDLERS
+  },
+  {
     name: 'introspection',
     keys: ['agent-context'],
     load: async () =>

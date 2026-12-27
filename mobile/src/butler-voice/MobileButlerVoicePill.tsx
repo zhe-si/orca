@@ -206,14 +206,16 @@ export function MobileButlerVoicePill(): React.JSX.Element | null {
     })
   }, [rpcContext])
 
-  const rpcClient = hostVersion >= 0 ? (rpcContext?.getAllClients()[0]?.client ?? null) : null
+  const primaryHost = hostVersion >= 0 ? (rpcContext?.getAllClients()[0] ?? null) : null
+  const rpcClient = primaryHost?.client ?? null
+  const rpcHostId = primaryHost?.hostId ?? null
 
   useEffect(() => {
     if (!rpcClient) {
       return
     }
-    return attachMobileButlerVoiceRpc(rpcClient)
-  }, [rpcClient])
+    return attachMobileButlerVoiceRpc(rpcClient, rpcHostId)
+  }, [rpcClient, rpcHostId])
 
   const hasCall = voice.phase !== 'idle'
   const showAnything =

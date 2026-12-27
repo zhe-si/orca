@@ -36796,7 +36796,18 @@
       "disabled": "Disabled",
       "switchboardSaved": "Secretary switchboard schedule updated.",
       "dndStartTime": "DND start time",
-      "dndEndTime": "DND end time"
+      "dndEndTime": "DND end time",
+      "signalingOnline": "Keep-alive signaling online: {{count}} phone(s)",
+      "signalingForegroundOnly": "Foreground RPC only ({{count}}) · background signaling offline",
+      "signalingOffline": "Keep-alive signaling offline (0 phones)",
+      "refreshSignaling": "Refresh signaling status",
+      "testPhoneCallButton": "Test phone call now",
+      "testingPhoneCall": "Ringing phone…",
+      "testCallSent": "Test incoming call sent to {{count}} connected phone(s).",
+      "testCallNoDevice": "No connected phone keep-alive signaling channel found (0 devices).",
+      "testCallTitle": "Switchboard Test Call",
+      "testCallReason": "One-click test call from desktop to verify phone ringing and answer flow.",
+      "testCallGreeting": "Boss, this is a one-click test call from desktop. Hearing me confirms your incoming call channel is working."
     },
     "handoff": {
       "sentToMobile": "Call transferred to phone. Tap to resume within 30 seconds.",

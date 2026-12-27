@@ -4,21 +4,33 @@ import {
   injectVoiceSessionContext,
   type ButlerVoiceIncomingCallEvent,
   type ButlerVoiceMissedCallCard,
+  type ButlerVoicePlaceOutboundCallInput,
+  type ButlerVoicePlaceOutboundCallResult,
   type ButlerVoiceRuntimeEvent,
   type ButlerVoiceScheduledCallback,
-  type ButlerVoiceSessionTarget,
   type ButlerVoiceSwitchboardAgendaItem,
   type ButlerVoiceSwitchboardConfig
 } from '../../packages/butler-voice/src'
 import { resolveButlerVoiceClientAuth } from './gateway-config-store'
 import type { ButlerVoiceRuntimeHost } from './runtime-host-contract'
 import {
-  SWITCHBOARD_CALLER_NAME,
-  buildAgendaGreeting,
-  buildAgendaHeadline,
-  buildInjectedAgendaCard,
+  FOREGROUND_ONLY_OUTBOUND_WARNING,
+  NO_DEVICE_OUTBOUND_ERROR,
+  SCHEDULED_NO_DEVICE_WARNING,
+  buildCallbackAgendaItem,
+  buildIncomingCallEvent,
+  buildMissedCallCard,
+  buildNotificationAgendaItem,
+  buildOutboundAgendaItem,
+  buildScheduledCallbackRecord,
+  checkSwitchboardCallGates,
+  injectAgendaIntoActiveVoiceSession,
   isHighPriorityNotification,
-  isInDndWindow
+  isInDndWindow,
+  type ActiveCallLookup,
+  type SwitchboardDeliverySnapshot,
+  type SwitchboardNotificationInput,
+  type SwitchboardOptions
 } from './switchboard-formatters'
 import {
   loadSwitchboardState,
@@ -27,52 +39,27 @@ import {
   type SubscribedTaskCall
 } from './switchboard-store'
 
-export { isInDndWindow }
-
-export type SwitchboardNotificationInput = {
-  type: 'notification' | 'dismiss'
-  desktopAway?: boolean
-  emittedAt?: number
-  source?: string
-  title?: string
-  body?: string
-  worktreeId?: string
-  paneKey?: string
-  notificationId?: string
-  agentState?: string
-  attentionKey?: string
+export {
+  isInDndWindow,
+  type ActiveCallLookup,
+  type SwitchboardDeliverySnapshot,
+  type SwitchboardNotificationInput,
+  type SwitchboardOptions
 }
 
-export type ActiveCallLookup = () => {
-  callId: string
-  voiceSessionId: string
-  target: ButlerVoiceSessionTarget
-} | null
-
-export type SwitchboardOptions = {
-  host: ButlerVoiceRuntimeHost
-  emitEvent: (event: ButlerVoiceRuntimeEvent) => void
-  getActiveCall: ActiveCallLookup
-  stateFilePath?: string
-  now?: () => number
-  schedule?: (fn: () => void, delayMs: number) => ReturnType<typeof setTimeout>
-  cancelTimer?: (timer: ReturnType<typeof setTimeout>) => void
-  injectContext?: typeof injectVoiceSessionContext
-  readAuth?: typeof resolveButlerVoiceClientAuth
-}
+export type ScheduleCallbackInput = Parameters<typeof buildScheduledCallbackRecord>[0]
 
 /**
  * Unified "Orca 秘书总机" switchboard:
- * - Strict 3-tier routing: only rings phone for P0 items when desktopAway >= 2min AND outside DND.
- * - Aggregates concurrent multi-bot P0 alerts within 15-20s window into one call.
- * - Injects new P0 alerts into an active call via HTTP `/inject` (never rings a second time).
- * - Never redials on decline or 25s no-answer; posts a concise missed-call card instead.
- * - Persists `snooze` scheduled callbacks and auto-cancels if boss resolves the item before fireAt.
+ * - Passive notifications use strict 3-tier routing (desktopAway >= 2m, outside DND, 18s aggregation).
+ * - Explicit `placeOutboundCall` defaults to immediate delivery bypassing DND/away/switchboard toggle,
+ *   supports persisted `delaySeconds` callbacks, and reports exact device delivery receipts.
  */
 export class ButlerVoiceSwitchboard {
   private readonly host: ButlerVoiceRuntimeHost
   private readonly emitEvent: (event: ButlerVoiceRuntimeEvent) => void
   private readonly getActiveCall: ActiveCallLookup
+  private readonly getDeliverySnapshot?: () => SwitchboardDeliverySnapshot
   private readonly stateFilePath?: string
   private readonly now: () => number
   private readonly schedule: (fn: () => void, delayMs: number) => ReturnType<typeof setTimeout>
@@ -99,6 +86,7 @@ export class ButlerVoiceSwitchboard {
     this.host = options.host
     this.emitEvent = options.emitEvent
     this.getActiveCall = options.getActiveCall
+    this.getDeliverySnapshot = options.getDeliverySnapshot
     this.stateFilePath = options.stateFilePath
     this.now = options.now ?? (() => Date.now())
     this.schedule = options.schedule ?? ((fn, delayMs) => setTimeout(fn, delayMs))
@@ -113,7 +101,9 @@ export class ButlerVoiceSwitchboard {
     }
     this.state = await loadSwitchboardState(this.stateFilePath)
     this.loaded = true
-    this.armAllPersistedCallbacks()
+    for (const cb of this.state.scheduledCallbacks) {
+      this.armCallbackTimer(cb)
+    }
   }
 
   async getConfig(): Promise<ButlerVoiceSwitchboardConfig> {
@@ -125,15 +115,11 @@ export class ButlerVoiceSwitchboard {
     patch: Partial<ButlerVoiceSwitchboardConfig>
   ): Promise<ButlerVoiceSwitchboardConfig> {
     await this.ensureLoaded()
-    this.state = {
-      ...this.state,
-      config: { ...this.state.config, ...patch }
-    }
+    this.state = { ...this.state, config: { ...this.state.config, ...patch } }
     await saveSwitchboardState(this.state, this.stateFilePath)
     return { ...this.state.config }
   }
 
-  /** Tracks desktop presence transitions so P0 calls only fire when away >= awayMinMs or pre-qualified by host. */
   reportDesktopAway(away: boolean, timestamp = this.now(), qualified = false): void {
     if (!away) {
       this.desktopAway = false
@@ -152,11 +138,8 @@ export class ButlerVoiceSwitchboard {
 
   isDesktopAwayEligible(nowMs = this.now()): boolean {
     const liveAway = this.host.isDesktopAway?.()
-    if (liveAway === false) {
-      return false
-    }
-    if (liveAway === true) {
-      return true
+    if (liveAway !== undefined) {
+      return liveAway
     }
     if (!this.desktopAway) {
       return false
@@ -164,10 +147,9 @@ export class ButlerVoiceSwitchboard {
     if (this.desktopAwayQualified) {
       return true
     }
-    if (this.desktopAwaySince === null) {
-      return false
-    }
-    return nowMs - this.desktopAwaySince >= this.state.config.awayMinMs
+    return (
+      this.desktopAwaySince !== null && nowMs - this.desktopAwaySince >= this.state.config.awayMinMs
+    )
   }
 
   async handleNotification(
@@ -179,36 +161,22 @@ export class ButlerVoiceSwitchboard {
     }
     const nowMs = event.emittedAt ?? this.now()
     if (typeof event.desktopAway === 'boolean') {
-      // Orca's notification controller sets desktopAway=true only when already idle >= 180s or locked,
-      // unless a prior un-qualified local timer is still counting toward awayMinMs.
-      const priorLocalTimerPending =
+      const priorPending =
         event.desktopAway &&
         this.desktopAway &&
         !this.desktopAwayQualified &&
         this.desktopAwaySince !== null &&
         nowMs - this.desktopAwaySince < this.state.config.awayMinMs
-      this.reportDesktopAway(event.desktopAway, nowMs, event.desktopAway && !priorLocalTimerPending)
+      this.reportDesktopAway(event.desktopAway, nowMs, event.desktopAway && !priorPending)
     }
     if (!this.state.config.enabled) {
       return 'ignored'
     }
-
     const matchedSub = this.consumeMatchingSubscription(event)
-    const isNeedsYou = isHighPriorityNotification(event)
-    if (!matchedSub && !isNeedsYou) {
+    if (!matchedSub && !isHighPriorityNotification(event)) {
       return 'ignored'
     }
-
-    const agendaItem: ButlerVoiceSwitchboardAgendaItem = {
-      id: event.notificationId || event.attentionKey || `p0_${randomUUID().slice(0, 8)}`,
-      source: matchedSub ? 'subscribed_task' : 'needs_you',
-      priority: 'P0',
-      worktreeId: event.worktreeId,
-      title: matchedSub ? matchedSub.label : event.title || '待拍板事项',
-      summary: event.body || '',
-      createdAt: nowMs
-    }
-
+    const agendaItem = buildNotificationAgendaItem(event, matchedSub, nowMs)
     if (this.getActiveCall()) {
       await this.injectAgendaIntoActiveCall(agendaItem)
       return 'injected'
@@ -218,6 +186,85 @@ export class ButlerVoiceSwitchboard {
     }
     this.enqueueP0Agenda(agendaItem)
     return 'queued'
+  }
+
+  async placeOutboundCall(
+    input: ButlerVoicePlaceOutboundCallInput
+  ): Promise<ButlerVoicePlaceOutboundCallResult> {
+    await this.ensureLoaded()
+    const title = input.title.trim()
+    if (!title) {
+      throw new Error('Outbound call requires a non-empty title')
+    }
+    const reason = input.reason.trim()
+    const greeting = input.greeting?.trim() || undefined
+    const bypass = {
+      bypassDnd: input.bypassDnd ?? true,
+      bypassDesktopAway: input.bypassDesktopAway ?? true,
+      bypassSwitchboardDisabled: input.bypassSwitchboardDisabled ?? true
+    }
+    const delaySeconds =
+      typeof input.delaySeconds === 'number' && Number.isFinite(input.delaySeconds)
+        ? Math.max(0, input.delaySeconds)
+        : 0
+    const delivery = this.readDeliverySnapshot()
+
+    if (delaySeconds > 0) {
+      const scheduledForMs = this.now() + Math.round(delaySeconds * 1000)
+      const callback = await this.scheduleCallback({
+        ...input,
+        title,
+        reason,
+        greeting,
+        fireAt: scheduledForMs,
+        ...bypass
+      })
+      const noDeviceNow = delivery.signalingClientCount === 0 && delivery.rpcSubscriberCount === 0
+      return {
+        ok: true,
+        status: 'scheduled',
+        callId: callback.id,
+        callbackId: callback.id,
+        scheduledForMs,
+        ...delivery,
+        ...(noDeviceNow ? { warning: SCHEDULED_NO_DEVICE_WARNING } : {})
+      }
+    }
+
+    const nowMs = this.now()
+    const suppression = checkSwitchboardCallGates(
+      nowMs,
+      this.state.config,
+      this.isDesktopAwayEligible(nowMs),
+      bypass
+    )
+    if (suppression) {
+      return { ok: false, status: 'suppressed', callId: '', ...delivery, error: suppression }
+    }
+    const agendaItem = buildOutboundAgendaItem(input, title, reason, nowMs)
+    const active = this.getActiveCall()
+    if (active) {
+      await this.injectAgendaIntoActiveCall(agendaItem)
+      return { ok: true, status: 'injected', callId: active.callId, ...delivery }
+    }
+    if (delivery.signalingClientCount === 0 && delivery.rpcSubscriberCount === 0) {
+      return {
+        ok: false,
+        status: 'no_device',
+        callId: '',
+        ...delivery,
+        error: NO_DEVICE_OUTBOUND_ERROR
+      }
+    }
+    const call = this.emitIncomingCallImmediate([agendaItem], greeting, nowMs)
+    const foregroundOnly = delivery.signalingClientCount === 0 && delivery.rpcSubscriberCount > 0
+    return {
+      ok: true,
+      status: 'ringing',
+      callId: call.callId,
+      ...delivery,
+      ...(foregroundOnly ? { warning: FOREGROUND_ONLY_OUTBOUND_WARNING } : {})
+    }
   }
 
   async subscribeTaskCall(input: {
@@ -240,25 +287,9 @@ export class ButlerVoiceSwitchboard {
     return entry
   }
 
-  async scheduleCallback(input: {
-    itemUid?: string
-    itemRef?: string
-    botId?: string
-    title: string
-    reason: string
-    fireAt: number
-  }): Promise<ButlerVoiceScheduledCallback> {
+  async scheduleCallback(input: ScheduleCallbackInput): Promise<ButlerVoiceScheduledCallback> {
     await this.ensureLoaded()
-    const callback: ButlerVoiceScheduledCallback = {
-      id: `cb_${randomUUID().slice(0, 8)}`,
-      ...(input.itemUid ? { itemUid: input.itemUid } : {}),
-      ...(input.itemRef ? { itemRef: input.itemRef } : {}),
-      ...(input.botId ? { botId: input.botId } : {}),
-      title: input.title,
-      reason: input.reason,
-      fireAt: input.fireAt,
-      createdAt: this.now()
-    }
+    const callback = buildScheduledCallbackRecord(input, this.now())
     this.state.scheduledCallbacks = [
       ...this.state.scheduledCallbacks.filter(
         (existing) => !callback.itemUid || existing.itemUid !== callback.itemUid
@@ -307,6 +338,16 @@ export class ButlerVoiceSwitchboard {
     this.callbackTimers.clear()
   }
 
+  private readDeliverySnapshot(): SwitchboardDeliverySnapshot {
+    return (
+      this.getDeliverySnapshot?.() ?? {
+        signalingClientCount: 0,
+        rpcSubscriberCount: 0,
+        connectedDevices: []
+      }
+    )
+  }
+
   private consumeMatchingSubscription(
     event: SwitchboardNotificationInput
   ): SubscribedTaskCall | null {
@@ -330,19 +371,17 @@ export class ButlerVoiceSwitchboard {
     if (!duplicate) {
       this.pendingAgenda.push(item)
     }
-    if (this.ringingCall) {
+    if (this.ringingCall || this.aggregationTimer !== null) {
       return
     }
-    if (this.aggregationTimer === null) {
-      const delay = this.state.config.aggregationWindowMs
-      if (delay <= 0) {
+    const delay = this.state.config.aggregationWindowMs
+    if (delay <= 0) {
+      this.flushPendingAgenda()
+    } else {
+      this.aggregationTimer = this.schedule(() => {
+        this.aggregationTimer = null
         this.flushPendingAgenda()
-      } else {
-        this.aggregationTimer = this.schedule(() => {
-          this.aggregationTimer = null
-          this.flushPendingAgenda()
-        }, delay)
-      }
+      }, delay)
     }
   }
 
@@ -352,7 +391,6 @@ export class ButlerVoiceSwitchboard {
     }
     const agenda = this.pendingAgenda
     this.pendingAgenda = []
-
     if (this.getActiveCall()) {
       for (const item of agenda) {
         void this.injectAgendaIntoActiveCall(item)
@@ -363,23 +401,25 @@ export class ButlerVoiceSwitchboard {
     if (!this.isDesktopAwayEligible(nowMs) || isInDndWindow(nowMs, this.state.config)) {
       return
     }
+    this.emitIncomingCallImmediate(agenda, undefined, nowMs)
+  }
 
-    const first = agenda[0]
-    const call: ButlerVoiceIncomingCallEvent = {
-      callId: `ring_${randomUUID().slice(0, 10)}`,
-      callerDisplayName: SWITCHBOARD_CALLER_NAME,
-      headline: buildAgendaHeadline(agenda),
-      greeting: buildAgendaGreeting(agenda),
-      agenda,
-      ringTimeoutMs: this.state.config.ringTimeoutMs,
-      target: {
-        worktreeId: first.worktreeId,
-        sessionId: first.sessionId,
-        botId: first.botId,
-        label: SWITCHBOARD_CALLER_NAME
-      },
-      createdAt: nowMs
+  private emitIncomingCallImmediate(
+    agenda: ButlerVoiceSwitchboardAgendaItem[],
+    greetingOverride?: string,
+    nowMs = this.now()
+  ): ButlerVoiceIncomingCallEvent {
+    if (this.ringingCall) {
+      const prevId = this.ringingCall.callId
+      this.clearRingState()
+      this.emitEvent({ type: 'incoming-call-canceled', callId: prevId, reason: 'superseded' })
     }
+    const call = buildIncomingCallEvent(
+      agenda,
+      this.state.config.ringTimeoutMs,
+      nowMs,
+      greetingOverride
+    )
     this.ringingCall = call
     this.emitEvent({ type: 'incoming-call', call })
     this.ringTimer = this.schedule(() => {
@@ -388,6 +428,7 @@ export class ButlerVoiceSwitchboard {
         this.finishMissedRing('no_answer')
       }
     }, call.ringTimeoutMs)
+    return call
   }
 
   private finishMissedRing(reason: 'declined' | 'no_answer'): ButlerVoiceMissedCallCard | null {
@@ -397,15 +438,7 @@ export class ButlerVoiceSwitchboard {
     }
     this.clearRingState()
     this.emitEvent({ type: 'incoming-call-canceled', callId: call.callId, reason })
-    const card: ButlerVoiceMissedCallCard = {
-      callId: call.callId,
-      reason,
-      headline: call.headline,
-      agendaCount: call.agenda.length,
-      summary: call.agenda.map((entry) => entry.title).join('；'),
-      target: call.target,
-      createdAt: this.now()
-    }
+    const card = buildMissedCallCard(call, reason, this.now())
     this.emitEvent({ type: 'missed-call-card', card })
     return card
   }
@@ -423,26 +456,14 @@ export class ButlerVoiceSwitchboard {
     if (!active) {
       return
     }
-    const text = `【总机新进急报 · ${item.title}】${item.summary || '需要老板拍板，请在聊完当前话题后顺口汇报。'}`
-    try {
-      const auth = await this.readAuth()
-      await this.injectContext({
-        gatewayUrl: auth.gatewayUrl,
-        apiKey: auth.apiKey,
-        sessionId: active.voiceSessionId,
-        text
-      })
-    } catch {
-      // Non-fatal: still push companion card to UI even if gateway inject fails.
-    }
-    const card = buildInjectedAgendaCard(item, this.now())
-    this.emitEvent({ type: 'companion-card', callId: active.callId, card })
-  }
-
-  private armAllPersistedCallbacks(): void {
-    for (const cb of this.state.scheduledCallbacks) {
-      this.armCallbackTimer(cb)
-    }
+    await injectAgendaIntoActiveVoiceSession({
+      active,
+      item,
+      nowMs: this.now(),
+      readAuth: this.readAuth,
+      injectContext: this.injectContext,
+      emitEvent: this.emitEvent
+    })
   }
 
   private armCallbackTimer(callback: ButlerVoiceScheduledCallback): void {
@@ -476,27 +497,29 @@ export class ButlerVoiceSwitchboard {
       }
     }
 
-    const agendaItem: ButlerVoiceSwitchboardAgendaItem = {
-      id: callback.id,
-      source: 'scheduled_callback',
-      priority: 'P0',
-      botId: callback.botId,
-      itemUid: callback.itemUid,
-      title: callback.title,
-      summary: callback.reason || '按你预约的时间再次提醒确认。',
-      createdAt: this.now()
-    }
-
+    const nowMs = this.now()
+    const agendaItem = buildCallbackAgendaItem(callback, nowMs)
     if (this.getActiveCall()) {
       await this.injectAgendaIntoActiveCall(agendaItem)
       return
     }
-    const nowMs = this.now()
+    const flags = {
+      bypassDnd: callback.bypassDnd === true,
+      bypassDesktopAway: callback.bypassDesktopAway === true,
+      bypassSwitchboardDisabled: callback.bypassSwitchboardDisabled === true
+    }
     if (
-      !this.state.config.enabled ||
-      !this.isDesktopAwayEligible(nowMs) ||
-      isInDndWindow(nowMs, this.state.config)
+      checkSwitchboardCallGates(nowMs, this.state.config, this.isDesktopAwayEligible(nowMs), flags)
     ) {
+      return
+    }
+    if (
+      flags.bypassDnd ||
+      flags.bypassDesktopAway ||
+      flags.bypassSwitchboardDisabled ||
+      callback.greeting
+    ) {
+      this.emitIncomingCallImmediate([agendaItem], callback.greeting, nowMs)
       return
     }
     this.enqueueP0Agenda(agendaItem)
