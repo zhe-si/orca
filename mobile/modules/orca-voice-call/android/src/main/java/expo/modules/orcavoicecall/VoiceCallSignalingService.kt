@@ -62,9 +62,6 @@ class VoiceCallSignalingService : Service() {
     private var runningInstance: VoiceCallSignalingService? = null
 
     @Volatile
-    private var hasRingingForeground = false
-
-    @Volatile
     var currentStateSnapshot: Map<String, Any> = mapOf(
       "state" to "idle",
       "activeUrl" to "",
@@ -165,6 +162,53 @@ class VoiceCallSignalingService : Service() {
       }
     }
 
+    /**
+     * Ordered foreground-service type candidates for NOTIFICATION_ID (41001).
+     * In-call upgrades degrade PHONE_CALL|MICROPHONE -> PHONE_CALL -> standby fallback
+     * (REMOTE_MESSAGING on API 34+, 0 on API 29-33) so an active 41002 CallStyle foreground
+     * notification can always be swapped back to 41001 before canceling 41002.
+     */
+    internal fun resolveForegroundTypeCandidates(
+      sdkInt: Int,
+      inCall: Boolean,
+      hasRecordAudio: Boolean,
+      allowStandbyFallback: Boolean = true
+    ): List<Int> {
+      if (sdkInt < Build.VERSION_CODES.Q) {
+        return listOf(0)
+      }
+      val standbyType = if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+      } else {
+        0
+      }
+      if (!inCall) {
+        return listOf(standbyType)
+      }
+      val candidates = mutableListOf<Int>()
+      if (sdkInt >= Build.VERSION_CODES.R && hasRecordAudio) {
+        candidates.add(
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        )
+      }
+      candidates.add(ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)
+      if (allowStandbyFallback) {
+        candidates.add(standbyType)
+      }
+      return candidates.distinct()
+    }
+
+    /**
+     * When the service is already running in-process, prefer startService() for credential/config
+     * refreshes so skipping startForeground() during an active ring never violates the API 26-28
+     * 5-second startForegroundService() contract.
+     */
+    internal fun shouldPreferStartServiceOverForegroundStart(
+      hasRunningInstance: Boolean,
+      isSignalingRunning: Boolean
+    ): Boolean = hasRunningInstance && isSignalingRunning
+
     /** Prevents a late cleanup from an older superseded call from tearing down a newer ring. */
     internal fun shouldEndRingingForCallId(
       activeRingingCallId: String?,
@@ -181,13 +225,17 @@ class VoiceCallSignalingService : Service() {
 
     /**
      * Promotes the CallStyle incoming-call notification onto the running foreground service
-     * without overwriting START_REDELIVER_INTENT credentials. Runs synchronously on the main thread.
+     * without overwriting START_REDELIVER_INTENT credentials.
+     * On the main thread, returns true only if startForeground succeeded (caller runs fallback).
+     * Off the main thread, posts a single main-thread promotion + fallback attempt and returns true
+     * so notification 41002 is never emitted twice.
      */
     fun enterRinging(
       context: Context,
       callId: String,
       callerName: String,
-      headline: String
+      headline: String,
+      onFallbackNotify: (() -> Unit)? = null
     ): Boolean {
       val svc = runningInstance ?: return false
       if (callId.isBlank() || svc.stopped) {
@@ -197,11 +245,19 @@ class VoiceCallSignalingService : Service() {
         return svc.promoteRingingForeground(callId, callerName, headline)
       }
       svc.mainHandler.post {
-        if (!svc.stopped && TelecomCallBridge.isCallStillRinging(callId)) {
+        if (!TelecomCallBridge.isCallStillRinging(callId)) {
+          return@post
+        }
+        val promoted = if (!svc.stopped) {
           svc.promoteRingingForeground(callId, callerName, headline)
+        } else {
+          false
+        }
+        if (!promoted) {
+          onFallbackNotify?.invoke()
         }
       }
-      return false
+      return true
     }
 
     /**
@@ -209,11 +265,7 @@ class VoiceCallSignalingService : Service() {
      * notification (41002) so the foreground service stays alive across Android 14-16 transitions.
      */
     fun exitRinging(context: Context, callId: String?) {
-      val svc = runningInstance
-      if (svc == null) {
-        hasRingingForeground = false
-        return
-      }
+      val svc = runningInstance ?: return
       if (Looper.myLooper() == Looper.getMainLooper()) {
         svc.endRingingForeground(callId)
       } else {
@@ -242,6 +294,14 @@ class VoiceCallSignalingService : Service() {
         }
       }
       try {
+        if (shouldPreferStartServiceOverForegroundStart(runningInstance != null, isSignalingRunning)) {
+          try {
+            context.startService(intent)
+            return
+          } catch (e: IllegalStateException) {
+            Log.w(TAG, "startService refresh rejected while backgrounded; falling back to startForegroundService: ${e.message}")
+          }
+        }
         ContextCompat.startForegroundService(context, intent)
       } catch (e: Exception) {
         val reason = e.message ?: "foreground_start_denied"
@@ -453,7 +513,6 @@ class VoiceCallSignalingService : Service() {
         foregroundPromoted = false
         isInCall = false
         ringingCallId = null
-        hasRingingForeground = false
         activeNetwork = null
         activeNetworkValidated = false
         IncomingCallNotificationHelper.releaseShortWakeLock()
@@ -492,7 +551,6 @@ class VoiceCallSignalingService : Service() {
         isInCall = nextInCall
         if (nextInCall) {
           ringingCallId = null
-          hasRingingForeground = false
           IncomingCallNotificationHelper.releaseShortWakeLock()
         } else if (ringingCallId != null) {
           // Preserve active incoming-call CallStyle foreground notification when clearing a prior call.
@@ -579,7 +637,6 @@ class VoiceCallSignalingService : Service() {
     foregroundPromoted = false
     isInCall = false
     ringingCallId = null
-    hasRingingForeground = false
     if (runningInstance === this) {
       runningInstance = null
     }
@@ -650,59 +707,35 @@ class VoiceCallSignalingService : Service() {
     return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
   }
 
-  private fun resolveForegroundServiceType(inCall: Boolean, includeMicrophone: Boolean = true): Int {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-      return 0
-    }
-    if (inCall) {
-      var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-      if (
-        includeMicrophone &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-        hasPermission(Manifest.permission.RECORD_AUDIO)
-      ) {
-        type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-      }
-      return type
-    }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      // Standby signaling uses REMOTE_MESSAGING only so Android 14-16 background refreshes never trip CONNECTED_DEVICE checks.
-      return ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
-    }
-    return 0
-  }
-
   private fun promoteForeground(inCall: Boolean, publishErrorOnFailure: Boolean): Boolean {
     ensureNotificationChannel()
     val notification = buildNotification(inCall)
-    val primaryType = resolveForegroundServiceType(inCall, includeMicrophone = true)
-    try {
-      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, primaryType)
-      foregroundPromoted = true
-      return true
-    } catch (e: Exception) {
-      // When upgrading for a background lock-screen answer, retry with pure PHONE_CALL if MICROPHONE is restricted.
-      if (inCall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        val fallbackType = resolveForegroundServiceType(inCall = true, includeMicrophone = false)
-        if (fallbackType != primaryType) {
-          try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fallbackType)
-            foregroundPromoted = true
-            return true
-          } catch (fallbackErr: Exception) {
-            Log.w(TAG, "PHONE_CALL fallback foreground promotion failed: ${fallbackErr.message}")
-          }
-        }
+    val candidates = resolveForegroundTypeCandidates(
+      sdkInt = Build.VERSION.SDK_INT,
+      inCall = inCall,
+      hasRecordAudio = hasPermission(Manifest.permission.RECORD_AUDIO),
+      allowStandbyFallback = true
+    )
+    var lastError: Exception? = null
+    for (type in candidates) {
+      try {
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        foregroundPromoted = true
+        return true
+      } catch (e: Exception) {
+        lastError = e
+        Log.w(TAG, "Foreground promotion failed (inCall=$inCall, fgsType=$type): ${e.message}")
       }
-      val isStartBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-        e is ForegroundServiceStartNotAllowedException
-      val reason = e.message ?: if (e is SecurityException) "security_exception" else "foreground_promotion_failed"
-      Log.e(TAG, "Foreground promotion failed (inCall=$inCall, startBlocked=$isStartBlocked): $reason")
-      if (publishErrorOnFailure) {
-        publishState("error", activeUrl, reason)
-      }
-      return false
     }
+    val err = lastError
+    val isStartBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+      err is ForegroundServiceStartNotAllowedException
+    val reason = err?.message ?: if (err is SecurityException) "security_exception" else "foreground_promotion_failed"
+    Log.e(TAG, "Foreground promotion failed across all candidates (inCall=$inCall, startBlocked=$isStartBlocked): $reason")
+    if (publishErrorOnFailure) {
+      publishState("error", activeUrl, reason)
+    }
+    return false
   }
 
   private fun ensureNotificationChannel() {
@@ -792,12 +825,17 @@ class VoiceCallSignalingService : Service() {
     if (stopped || callId.isBlank()) {
       return false
     }
-    val notification = IncomingCallNotificationHelper.buildIncomingCallNotification(
-      this,
-      callId,
-      callerName,
-      headline
-    )
+    val notification = runCatching {
+      IncomingCallNotificationHelper.buildIncomingCallNotification(
+        this,
+        callId,
+        callerName,
+        headline
+      )
+    }.getOrElse { err ->
+      Log.w(TAG, "Unable to build CallStyle notification (callId=$callId): ${err.message}")
+      return false
+    }
     val candidates = resolveRingingForegroundTypeCandidates(
       sdkInt = Build.VERSION.SDK_INT,
       hasManageOwnCalls = hasPermission(Manifest.permission.MANAGE_OWN_CALLS)
@@ -812,7 +850,6 @@ class VoiceCallSignalingService : Service() {
         )
         foregroundPromoted = true
         ringingCallId = callId
-        hasRingingForeground = true
         // Hide standby 41001 while 41002 CallStyle is the active foreground notification.
         runCatching {
           val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -832,7 +869,6 @@ class VoiceCallSignalingService : Service() {
       return
     }
     ringingCallId = null
-    hasRingingForeground = false
     IncomingCallNotificationHelper.releaseShortWakeLock()
     if (signalingActive || isInCall) {
       // Restore standby/in-call 41001 foreground notification FIRST before canceling 41002.

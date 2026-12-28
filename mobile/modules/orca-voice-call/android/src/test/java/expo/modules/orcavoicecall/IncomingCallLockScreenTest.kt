@@ -70,35 +70,147 @@ class IncomingCallLockScreenTest {
   }
 
   @Test
-  fun shortWakeLockGuardClampsTimeoutReleasesPreviousAndIsIdempotent() {
+  fun shortWakeLockGuardClampsTimeoutSchedulesAutoReleaseAndIsIdempotent() {
     val acquired = mutableListOf<Pair<Int, Long>>()
     val released = mutableListOf<Int>()
+    var scheduledCancelCount = 0
+    var scheduledCallback: (() -> Unit)? = null
     var nextId = 1
 
     val guard = ShortWakeLockGuard<Int>(
-      acquireImpl = { timeout ->
-        val token = nextId++
-        acquired.add(token to timeout)
-        token
-      },
-      releaseImpl = { token -> released.add(token) }
+      releaseImpl = { token -> released.add(token) },
+      scheduleAutoRelease = { _, onExpire ->
+        scheduledCallback = onExpire
+        ({ scheduledCancelCount++ })
+      }
     )
 
     assertFalse(guard.isHeld())
-    assertTrue(guard.acquire(30_000L))
+    assertTrue(
+      guard.acquire(30_000L) { timeout ->
+        val token = nextId++
+        acquired.add(token to timeout)
+        token
+      }
+    )
     assertTrue(guard.isHeld())
     assertEquals(listOf(1 to IncomingCallNotificationHelper.WAKE_LOCK_TIMEOUT_MS), acquired)
 
-    // Re-acquiring for a superseded call releases the previous lock first and clamps min timeout.
-    assertTrue(guard.acquire(200L))
+    // Re-acquiring for a superseded call cancels prior timer, releases prior lock, and clamps min timeout.
+    assertTrue(
+      guard.acquire(200L) { timeout ->
+        val token = nextId++
+        acquired.add(token to timeout)
+        token
+      }
+    )
     assertEquals(listOf(1), released)
+    assertEquals(1, scheduledCancelCount)
     assertEquals(1_000L, acquired[1].second)
 
-    // Explicit release frees the current lock and is idempotent on repeated calls.
-    guard.release()
-    guard.release()
+    // Triggering auto-release callback releases token 2 cleanly.
+    scheduledCallback?.invoke()
     assertFalse(guard.isHeld())
     assertEquals(listOf(1, 2), released)
+    assertEquals(2, scheduledCancelCount)
+
+    // Explicit release after auto-release is a safe idempotent no-op.
+    guard.release()
+    assertEquals(listOf(1, 2), released)
+  }
+
+  @Test
+  fun backgroundStartStrategyCoversApi34Api35CreatorAndApi36AllowAlways() {
+    assertEquals(
+      IncomingCallNotificationHelper.BackgroundStartModeStrategy.NONE,
+      IncomingCallNotificationHelper.resolveBackgroundStartModeStrategy(33)
+    )
+    assertEquals(
+      IncomingCallNotificationHelper.BackgroundStartModeStrategy.API_34_SENDER_ALLOWED,
+      IncomingCallNotificationHelper.resolveBackgroundStartModeStrategy(34)
+    )
+    assertEquals(
+      IncomingCallNotificationHelper.BackgroundStartModeStrategy.API_35_SENDER_AND_CREATOR_ALLOWED,
+      IncomingCallNotificationHelper.resolveBackgroundStartModeStrategy(35)
+    )
+    assertEquals(
+      IncomingCallNotificationHelper.BackgroundStartModeStrategy.API_36_SENDER_AND_CREATOR_ALLOW_ALWAYS,
+      IncomingCallNotificationHelper.resolveBackgroundStartModeStrategy(36)
+    )
+  }
+
+  @Test
+  fun inCallForegroundTypesDegradeToStandbyRemoteMessagingSo41002NeverBecomesZombie() {
+    assertEquals(
+      listOf(
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL,
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+      ),
+      VoiceCallSignalingService.resolveForegroundTypeCandidates(
+        sdkInt = 36,
+        inCall = true,
+        hasRecordAudio = true
+      )
+    )
+    assertEquals(
+      listOf(
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL,
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+      ),
+      VoiceCallSignalingService.resolveForegroundTypeCandidates(
+        sdkInt = 36,
+        inCall = true,
+        hasRecordAudio = false
+      )
+    )
+    assertEquals(
+      listOf(ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING),
+      VoiceCallSignalingService.resolveForegroundTypeCandidates(
+        sdkInt = 36,
+        inCall = false,
+        hasRecordAudio = true
+      )
+    )
+    assertEquals(
+      listOf(ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL, 0),
+      VoiceCallSignalingService.resolveForegroundTypeCandidates(
+        sdkInt = 29,
+        inCall = true,
+        hasRecordAudio = true
+      )
+    )
+    assertEquals(
+      listOf(0),
+      VoiceCallSignalingService.resolveForegroundTypeCandidates(
+        sdkInt = 28,
+        inCall = true,
+        hasRecordAudio = true
+      )
+    )
+  }
+
+  @Test
+  fun signalingRefreshPrefersStartServiceWhenAlreadyRunningToProtectApi26To28() {
+    assertTrue(
+      VoiceCallSignalingService.shouldPreferStartServiceOverForegroundStart(
+        hasRunningInstance = true,
+        isSignalingRunning = true
+      )
+    )
+    assertFalse(
+      VoiceCallSignalingService.shouldPreferStartServiceOverForegroundStart(
+        hasRunningInstance = false,
+        isSignalingRunning = true
+      )
+    )
+    assertFalse(
+      VoiceCallSignalingService.shouldPreferStartServiceOverForegroundStart(
+        hasRunningInstance = true,
+        isSignalingRunning = false
+      )
+    )
   }
 
   @Test

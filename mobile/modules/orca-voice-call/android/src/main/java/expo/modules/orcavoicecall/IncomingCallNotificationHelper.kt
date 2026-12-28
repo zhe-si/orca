@@ -20,41 +20,53 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 
 /**
- * Pure wake-lock lifecycle wrapper for unit-testing timeout clamping, re-acquisition safety,
- * and guaranteed release on answer/decline/cancel/destroy without holding an Android PowerManager.
+ * Shared thread-safe short wake-lock guard used directly by IncomingCallNotificationHelper
+ * in production and exercised by JVM unit tests: enforces [1s, 5s] timeout clamping, releases
+ * any prior lock on re-acquire, schedules automatic release, and makes release() idempotent.
  */
 internal class ShortWakeLockGuard<T>(
-  private val acquireImpl: (timeoutMs: Long) -> T?,
   private val releaseImpl: (T) -> Unit,
-  private val maxTimeoutMs: Long = IncomingCallNotificationHelper.WAKE_LOCK_TIMEOUT_MS
+  private val maxTimeoutMs: Long = IncomingCallNotificationHelper.WAKE_LOCK_TIMEOUT_MS,
+  private val scheduleAutoRelease: ((delayMs: Long, onExpire: () -> Unit) -> (() -> Unit)?)? = null
 ) {
   private val lock = Any()
   private var held: T? = null
+  private var cancelScheduledRelease: (() -> Unit)? = null
 
   fun isHeld(): Boolean = synchronized(lock) { held != null }
 
-  fun acquire(requestedTimeoutMs: Long = maxTimeoutMs): Boolean {
+  fun acquire(
+    requestedTimeoutMs: Long = maxTimeoutMs,
+    acquireImpl: (timeoutMs: Long) -> T?
+  ): Boolean {
     val safeTimeout = requestedTimeoutMs.coerceIn(1_000L, maxTimeoutMs)
     synchronized(lock) {
-      val previous = held
-      held = null
-      if (previous != null) {
-        runCatching { releaseImpl(previous) }
-      }
-      val next = runCatching { acquireImpl(safeTimeout) }.getOrNull()
+      releaseLocked()
+      val next = runCatching { acquireImpl(safeTimeout) }.getOrNull() ?: return false
       held = next
-      return next != null
+      cancelScheduledRelease = scheduleAutoRelease?.let { scheduler ->
+        runCatching { scheduler(safeTimeout) { release() } }.getOrNull()
+      }
+      return true
     }
   }
 
   fun release() {
-    val toRelease = synchronized(lock) {
-      val current = held
-      held = null
-      current
+    synchronized(lock) {
+      releaseLocked()
     }
-    if (toRelease != null) {
-      runCatching { releaseImpl(toRelease) }
+  }
+
+  private fun releaseLocked() {
+    val cancelTimer = cancelScheduledRelease
+    cancelScheduledRelease = null
+    if (cancelTimer != null) {
+      runCatching { cancelTimer() }
+    }
+    val current = held
+    held = null
+    if (current != null) {
+      runCatching { releaseImpl(current) }
     }
   }
 }
@@ -76,9 +88,18 @@ object IncomingCallNotificationHelper {
   const val WAKE_LOCK_TIMEOUT_MS = 5_000L
 
   private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
-  private val wakeLockSync = Any()
-  private var heldWakeLock: PowerManager.WakeLock? = null
-  private var wakeReleaseRunnable: Runnable? = null
+  private val wakeLockGuard = ShortWakeLockGuard<PowerManager.WakeLock>(
+    releaseImpl = { wl ->
+      if (wl.isHeld) {
+        wl.release()
+      }
+    },
+    scheduleAutoRelease = { delayMs, onExpire ->
+      val task = Runnable { onExpire() }
+      mainHandler.postDelayed(task, delayMs)
+      ({ mainHandler.removeCallbacks(task) })
+    }
+  )
 
   internal fun shouldAttemptDirectActivityLaunch(
     isInteractive: Boolean,
@@ -246,54 +267,28 @@ object IncomingCallNotificationHelper {
    * immediately on incoming call. Automatically releases after 5s and whenever releaseShortWakeLock() runs.
    */
   fun acquireShortWakeLock(context: Context, timeoutMs: Long = WAKE_LOCK_TIMEOUT_MS): Boolean {
-    val safeTimeout = timeoutMs.coerceIn(1_000L, WAKE_LOCK_TIMEOUT_MS)
     val appCtx = context.applicationContext
     val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
-    return synchronized(wakeLockSync) {
-      releaseShortWakeLockLocked()
+    return wakeLockGuard.acquire(timeoutMs) { safeTimeout ->
       runCatching {
         @Suppress("DEPRECATION")
         val flags =
           PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
             PowerManager.ACQUIRE_CAUSES_WAKEUP or
             PowerManager.ON_AFTER_RELEASE
-        val wl = pm.newWakeLock(flags, "${appCtx.packageName}:IncomingCallWake").apply {
+        pm.newWakeLock(flags, "${appCtx.packageName}:IncomingCallWake").apply {
           setReferenceCounted(false)
           acquire(safeTimeout)
         }
-        heldWakeLock = wl
-        val releaseTask = Runnable { releaseShortWakeLock() }
-        wakeReleaseRunnable = releaseTask
-        mainHandler.postDelayed(releaseTask, safeTimeout)
-        true
       }.getOrElse { err ->
         Log.w(TAG, "Unable to acquire incoming call screen WakeLock: ${err.message}")
-        false
+        null
       }
     }
   }
 
   fun releaseShortWakeLock() {
-    synchronized(wakeLockSync) {
-      releaseShortWakeLockLocked()
-    }
-  }
-
-  private fun releaseShortWakeLockLocked() {
-    val wl = heldWakeLock
-    heldWakeLock = null
-    val runnable = wakeReleaseRunnable
-    wakeReleaseRunnable = null
-    if (runnable != null) {
-      mainHandler.removeCallbacks(runnable)
-    }
-    if (wl != null) {
-      runCatching {
-        if (wl.isHeld) {
-          wl.release()
-        }
-      }
-    }
+    wakeLockGuard.release()
   }
 
   fun isScreenInteractive(context: Context): Boolean {
@@ -347,24 +342,53 @@ object IncomingCallNotificationHelper {
     }
   }
 
+  internal enum class BackgroundStartModeStrategy {
+    NONE,
+    API_34_SENDER_ALLOWED,
+    API_35_SENDER_AND_CREATOR_ALLOWED,
+    API_36_SENDER_AND_CREATOR_ALLOW_ALWAYS
+  }
+
+  internal fun resolveBackgroundStartModeStrategy(sdkInt: Int): BackgroundStartModeStrategy = when {
+    sdkInt >= 36 -> BackgroundStartModeStrategy.API_36_SENDER_AND_CREATOR_ALLOW_ALWAYS
+    sdkInt >= 35 -> BackgroundStartModeStrategy.API_35_SENDER_AND_CREATOR_ALLOWED
+    sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> BackgroundStartModeStrategy.API_34_SENDER_ALLOWED
+    else -> BackgroundStartModeStrategy.NONE
+  }
+
   fun buildBackgroundStartOptionsBundle(): Bundle? {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+    val strategy = resolveBackgroundStartModeStrategy(Build.VERSION.SDK_INT)
+    if (strategy == BackgroundStartModeStrategy.NONE) {
       return null
     }
     return runCatching {
       val options = ActivityOptions.makeBasic()
-      if (Build.VERSION.SDK_INT >= 36) {
-        options.setPendingIntentBackgroundActivityStartMode(
-          ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
-        )
-        options.setPendingIntentCreatorBackgroundActivityStartMode(
-          ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
-        )
-      } else {
-        @Suppress("DEPRECATION")
-        options.setPendingIntentBackgroundActivityStartMode(
-          ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-        )
+      when (strategy) {
+        BackgroundStartModeStrategy.API_36_SENDER_AND_CREATOR_ALLOW_ALWAYS -> {
+          options.setPendingIntentBackgroundActivityStartMode(
+            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+          )
+          options.setPendingIntentCreatorBackgroundActivityStartMode(
+            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+          )
+        }
+        BackgroundStartModeStrategy.API_35_SENDER_AND_CREATOR_ALLOWED -> {
+          @Suppress("DEPRECATION")
+          options.setPendingIntentBackgroundActivityStartMode(
+            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+          )
+          @Suppress("DEPRECATION")
+          options.setPendingIntentCreatorBackgroundActivityStartMode(
+            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+          )
+        }
+        BackgroundStartModeStrategy.API_34_SENDER_ALLOWED -> {
+          @Suppress("DEPRECATION")
+          options.setPendingIntentBackgroundActivityStartMode(
+            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+          )
+        }
+        BackgroundStartModeStrategy.NONE -> return null
       }
       options.toBundle()
     }.getOrNull()

@@ -76,7 +76,7 @@ class IncomingCallActivity : Activity() {
       if (eventCallId == callId) {
         runOnUiThread {
           if (!isFinishing) {
-            finishAndRemoveTask()
+            finish()
           }
         }
       }
@@ -93,7 +93,7 @@ class IncomingCallActivity : Activity() {
     val autoAnswer = intent.getBooleanExtra(EXTRA_AUTO_ANSWER, false)
 
     if (!isCallEligible(callId)) {
-      finishAndRemoveTask()
+      finish()
       return
     }
     if (autoAnswer) {
@@ -216,12 +216,12 @@ class IncomingCallActivity : Activity() {
     actionHandled = true
     val accepted = TelecomCallBridge.answerFromNotification(applicationContext, callId)
     if (!accepted) {
-      finishAndRemoveTask()
+      finish()
       return
     }
     dismissKeyguardIfNeeded()
     launchMainApp()
-    finishAndRemoveTask()
+    finish()
   }
 
   private fun performDeclineFlow() {
@@ -230,7 +230,7 @@ class IncomingCallActivity : Activity() {
     }
     actionHandled = true
     TelecomCallBridge.declineFromNotification(applicationContext, callId)
-    finishAndRemoveTask()
+    finish()
   }
 
   override fun onDestroy() {

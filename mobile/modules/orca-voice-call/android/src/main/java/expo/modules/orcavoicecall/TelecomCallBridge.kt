@@ -256,20 +256,34 @@ class TelecomCallBridge(
     // 1) Short-lived screen WakeLock (<= 5s) so locked/screen-off devices light up immediately.
     IncomingCallNotificationHelper.acquireShortWakeLock(context)
 
-    // 2) Official Android 12-16 CallStyle notification promoted on PHONE_CALL FGS (fallback to nm.notify).
-    val promotedAsForeground = onPromoteRingingForeground?.invoke()
-      ?: VoiceCallSignalingService.enterRinging(context, callId, safeCaller, safeHeadline)
-    if (!promotedAsForeground) {
-      val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-      nm?.notify(
-        IncomingCallNotificationHelper.RING_NOTIFICATION_ID,
-        IncomingCallNotificationHelper.buildIncomingCallNotification(
-          context,
-          callId,
-          safeCaller,
-          safeHeadline
+    val postFallbackNotification: () -> Unit = {
+      runCatching {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.notify(
+          IncomingCallNotificationHelper.RING_NOTIFICATION_ID,
+          IncomingCallNotificationHelper.buildIncomingCallNotification(
+            context,
+            callId,
+            safeCaller,
+            safeHeadline
+          )
         )
+      }.onFailure { err ->
+        Log.w(TAG, "Fallback CallStyle notification failed (callId=$callId): ${err.message}")
+      }
+    }
+
+    // 2) Official Android 12-16 CallStyle notification promoted on PHONE_CALL FGS (single-shot fallback to nm.notify).
+    val handledByForeground = onPromoteRingingForeground?.invoke()
+      ?: VoiceCallSignalingService.enterRinging(
+        context,
+        callId,
+        safeCaller,
+        safeHeadline,
+        onFallbackNotify = postFallbackNotification
       )
+    if (!handledByForeground) {
+      postFallbackNotification()
     }
 
     // 3) Secondary lock-screen guarantee: one deduplicated BAL-aware direct launch when off-screen/background.
