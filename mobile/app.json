@@ -27,10 +27,10 @@
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#111111"
+      "backgroundColor": "#0B0F17"
     },
     "ios": {
-      "icon": "../resources/icon-source/icon.icon",
+      "icon": "./assets/icon.png",
       "deploymentTarget": "16.4",
       "supportsTablet": true,
       "bundleIdentifier": "com.stably.orca.mobile",
@@ -81,7 +81,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#111111"
+        "backgroundColor": "#0B0F17"
       },
       "usesCleartextTraffic": true,
       "allowBackup": false,
@@ -127,7 +127,7 @@
         "expo-splash-screen",
         {
           "image": "./assets/splash-icon.png",
-          "backgroundColor": "#111111"
+          "backgroundColor": "#0B0F17"
         }
       ],
       [
