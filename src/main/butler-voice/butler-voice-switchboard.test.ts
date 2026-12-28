@@ -120,7 +120,7 @@ describe('Secretary Switchboard 3-tier routing, aggregation & snooze callback lo
     const incoming = events.filter((e) => e.type === 'incoming-call')
     expect(incoming).toHaveLength(1)
     if (incoming[0].type === 'incoming-call') {
-      expect(incoming[0].call.callerDisplayName).toBe('Orca 秘书总机')
+      expect(incoming[0].call.callerDisplayName).toBe('栗子')
       expect(incoming[0].call.greeting).toContain('发布策略待确认')
     }
     sb.dispose()
@@ -271,7 +271,7 @@ describe('Secretary Switchboard 3-tier routing, aggregation & snooze callback lo
     const calls = events.filter((e) => e.type === 'incoming-call')
     expect(calls).toHaveLength(1)
     if (calls[0].type === 'incoming-call') {
-      expect(calls[0].call.callerDisplayName).toBe('Orca 秘书总机')
+      expect(calls[0].call.callerDisplayName).toBe('栗子')
       expect(calls[0].call.agenda).toHaveLength(2)
       expect(calls[0].call.greeting).toContain('2 件')
     }
@@ -495,7 +495,7 @@ describe('Secretary Switchboard 3-tier routing, aggregation & snooze callback lo
               type: 'incoming-call',
               call: {
                 callId: 'ring_sig_1',
-                callerDisplayName: 'Orca 秘书总机',
+                callerDisplayName: '栗子',
                 headline: '部署审批',
                 greeting: '老板，部署需要拍板。',
                 agenda: [],

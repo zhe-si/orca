@@ -1,4 +1,5 @@
 import { translateMain } from '../i18n/main-i18n'
+import { BUTLER_APP_DISPLAY_NAME } from '#shared/app-lifecycle/identity/butler-display-name'
 import { pendingUpdaterSetupRegistration } from '../updater/lifecycle/updater-setup-registration'
 import { quitAndStopAllSessionsMenuText } from '../menu/app-menu-quit-item'
 import type { TrayMenuItem } from './mac-menu-bar-tray'
@@ -26,7 +27,7 @@ export function buildTrayMenu(opts: SystemTrayOptions, devLabel: string | null):
       : []),
     {
       id: 'open',
-      label: translateMain('tray.openOrca', 'Open Orca'),
+      label: translateMain('tray.openOrca', 'Open Orca').replace(/Orca/g, BUTLER_APP_DISPLAY_NAME),
       click: safeMenuAction(() => opts.onOpen())
     },
     { type: 'separator' },

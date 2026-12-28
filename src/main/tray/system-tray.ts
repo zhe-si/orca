@@ -3,6 +3,7 @@ import { isLinuxTrayHostRegistered } from './linux-tray-host'
 import { deferAppKitSceneMutation } from '../window/desktop-integration/appkit-scene-mutation'
 import { createAppIconImage } from '../window/desktop-integration/app-icon'
 import { translateMain } from '../i18n/main-i18n'
+import { BUTLER_APP_DISPLAY_NAME } from '#shared/app-lifecycle/identity/butler-display-name'
 import { pendingUpdaterSetupRegistration } from '../updater/lifecycle/updater-setup-registration'
 import { buildTrayMenu, safeMenuAction } from './system-tray-menu'
 import { composeTrayAttentionIcon, tintTrayTemplateForAttention } from './tray-attention-icon'
@@ -61,9 +62,11 @@ let nativeThemeUpdatedListener: (() => void) | null = null
 // Per-worktree tooltips distinguish concurrent dev instances.
 function baseTooltip(): string {
   if (!devIndicator) {
-    return 'Orca'
+    return BUTLER_APP_DISPLAY_NAME
   }
-  return devIndicator.label ? `Orca DEV (${devIndicator.label})` : 'Orca DEV'
+  return devIndicator.label
+    ? `${BUTLER_APP_DISPLAY_NAME} DEV (${devIndicator.label})`
+    : `${BUTLER_APP_DISPLAY_NAME} DEV`
 }
 
 // Downscale the app image for Windows' 16px notification-area slot.
@@ -97,7 +100,10 @@ function applyTrayImage(): void {
         tray.setToolTip(
           devIndicator
             ? `${baseTooltip()} - ${translateMain('tray.activityWaitingSuffix', 'activity waiting')}`
-            : translateMain('tray.activityWaiting', 'Orca - activity waiting')
+            : translateMain('tray.activityWaiting', 'Orca - activity waiting').replace(
+                /^Orca\b/,
+                BUTLER_APP_DISPLAY_NAME
+              )
         )
         return
       } catch (error) {

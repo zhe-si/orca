@@ -1,4 +1,5 @@
 import { app } from 'electron'
+import { BUTLER_USER_DATA_DIR_NAME } from '#shared/app-lifecycle/identity/butler-display-name'
 import { installBestEffortSocketTypeOfService } from '../network/best-effort-socket-type-of-service'
 import { guardExternalOpensInE2E } from './testing/e2e-external-open-guard'
 import { quitProcess } from './quit/process-quit-request'
@@ -225,6 +226,10 @@ export function configureDevUserDataPath(isDev: boolean): void {
   }
 
   if (!isDev) {
+    // Keep packaged Butler profile isolated under OrcaButler across macOS/Windows display-name changes.
+    if (!app.commandLine.hasSwitch('user-data-dir') && !process.argv.includes('--serve')) {
+      app.setPath('userData', join(app.getPath('appData'), BUTLER_USER_DATA_DIR_NAME))
+    }
     return
   }
   const overrideUserDataPath = process.env.ORCA_DEV_USER_DATA_PATH

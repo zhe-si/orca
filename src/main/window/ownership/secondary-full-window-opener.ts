@@ -13,6 +13,7 @@ import type {
 } from '../../../shared/window-ownership/window-ownership-contracts'
 import type { NativeSettingsProjection } from '../../core-desktop/native-settings-projection'
 import { translateMain } from '../../i18n/main-i18n'
+import { BUTLER_APP_DISPLAY_NAME } from '#shared/app-lifecycle/identity/butler-display-name'
 import { openAppWindow } from '../app-window-factory'
 import { appWindowByKey, focusedFullWindow } from '../app-window-registry'
 import { resolveMainWindowZoomLevel } from '../secondary-window-zoom'
@@ -234,8 +235,10 @@ export function createSecondaryFullWindowOpener(deps: {
     const defaults = DEFAULT_SECONDARY_WINDOW_SIZE[params.kind]
     const trimmedTitle = params.title?.trim()
     const resolvedTitle = trimmedTitle
-      ? translateMain('menu.windowTitleFormat', '{{title}} — Orca', { title: trimmedTitle })
-      : 'Orca'
+      ? translateMain('menu.windowTitleFormat', '{{title}} — Orca', {
+          title: trimmedTitle
+        }).replace(/Orca$/, BUTLER_APP_DISPLAY_NAME)
+      : BUTLER_APP_DISPLAY_NAME
     const win = openAppWindow({
       kind: params.kind,
       windowKey: params.windowKey,

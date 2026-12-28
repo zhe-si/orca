@@ -34,6 +34,7 @@ import {
 } from '@/lib/workspace/ownership/window-ownership-client'
 import { useMoveBackAction, useMoveBackDestinationLabel } from './window-move-back-action'
 import { appStoreActions } from '@/store/actions'
+import { BUTLER_APP_DISPLAY_NAME } from '#shared/app-lifecycle/identity/butler-display-name'
 
 type TitlebarControlRole = 'menu' | 'toggle' | 'back' | 'forward'
 type TitlebarControls = Record<TitlebarControlRole, HTMLButtonElement | null>
@@ -239,8 +240,16 @@ export function TitlebarLeftControls({ layout }: { layout: AppChromeLayout }): R
         {showSidebar && !hasCustomTitleBar && showAppName && !isSecondaryWindow && (
           <ContextMenu onOpenChange={setAppNameMenuOpen}>
             <ContextMenuTrigger asChild>
-              <div className="titlebar-app-name" aria-label={t('auto.App.5096cbbc86', 'Orca')}>
-                <span className="titlebar-app-name-main">{t('auto.App.5096cbbc86', 'Orca')}</span>
+              <div
+                className="titlebar-app-name"
+                aria-label={t('auto.App.5096cbbc86', 'Orca').replace(
+                  /Orca/g,
+                  BUTLER_APP_DISPLAY_NAME
+                )}
+              >
+                <span className="titlebar-app-name-main">
+                  {t('auto.App.5096cbbc86', 'Orca').replace(/Orca/g, BUTLER_APP_DISPLAY_NAME)}
+                </span>
               </div>
             </ContextMenuTrigger>
             {hasOpenedAppNameMenu ? (

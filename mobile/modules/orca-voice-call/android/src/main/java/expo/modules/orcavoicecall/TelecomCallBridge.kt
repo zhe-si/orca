@@ -425,7 +425,7 @@ class TelecomCallBridge(
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(RING_CHANNEL_ID) == null) {
       val channel = NotificationChannel(
         RING_CHANNEL_ID,
-        "Orca 秘书总机来电",
+        "栗子来电",
         NotificationManager.IMPORTANCE_HIGH
       ).apply {
         lockscreenVisibility = Notification.VISIBILITY_PUBLIC

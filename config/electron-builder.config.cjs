@@ -361,7 +361,7 @@ const ORCA_MAC_TEAM_ID = '6CX3WHS9HZ'
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
   appId,
-  productName: 'Orca',
+  productName: '栗子',
   protocols: [{ name: 'Orca', schemes: ['orca'] }],
   releaseInfo: createUpdateManifestReleaseInfo(),
   toolsets: { appimage: '1.0.3' },
@@ -640,7 +640,10 @@ module.exports = {
   },
   afterPack: async (context) => {
     if (context.electronPlatformName === 'win32') {
-      packageWindowsWerHelper(context.appOutDir, context.packager.appInfo.productFilename)
+      packageWindowsWerHelper(
+        context.appOutDir,
+        context.packager.executableName || context.packager.appInfo.productFilename
+      )
     }
     const resourcesDir =
       context.electronPlatformName === 'darwin'
@@ -1046,8 +1049,8 @@ module.exports = {
       '/Contents/MacOS/orca-(notification-status|keyboard-layout|process-footprint|socket-owner|provider-exec|process-query)$',
       ...macTerminalHostSignIgnore
     ],
-    // Butler uses Plan A icon.icns directly instead of upstream Orca whale Assets.car.
-    extendInfo: { ...macUsageDescriptions },
+    // Butler uses Plan A icon.icns directly instead of upstream Orca whale Assets.car, with display name 栗子.
+    extendInfo: { ...macUsageDescriptions, CFBundleDisplayName: '栗子' },
     // Local macOS builds need no release credentials; hardening/notarization stay on explicit release paths.
     hardenedRuntime: isMacRelease,
     // Dev notarization preserves TCC identifier/team identity across cdhash changes; unticketed hourly updates otherwise lose folder grants with EPERM and no prompt.

@@ -30,7 +30,7 @@ export function parseNativeIncomingCall(
   const callerDisplayName =
     typeof payload.callerName === 'string' && payload.callerName.trim()
       ? payload.callerName.trim()
-      : 'Orca 秘书总机'
+      : '栗子'
   const headline =
     typeof payload.headline === 'string' && payload.headline.trim()
       ? payload.headline.trim()

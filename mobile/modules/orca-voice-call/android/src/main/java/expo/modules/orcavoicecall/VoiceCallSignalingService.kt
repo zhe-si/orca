@@ -429,7 +429,7 @@ class VoiceCallSignalingService : Service() {
     }
     val channel = NotificationChannel(
       CHANNEL_ID,
-      "Orca 秘书总机待命",
+      "栗子来电待命",
       NotificationManager.IMPORTANCE_LOW
     ).apply {
       setShowBadge(false)
@@ -463,17 +463,17 @@ class VoiceCallSignalingService : Service() {
     }
     val hostLabel = extractHostLabel(activeUrl)
     val (title, text) = when {
-      inCall -> "Orca 语音秘书通话中" to "耳机全双工实时通话中"
+      inCall -> "栗子通话中" to "耳机全双工实时通话中"
       connectionState == "connected" ->
-        "语音秘书来电待命 · 已连接" to "已连上主机（$hostLabel），重要事项主动致电"
+        "栗子来电待命 · 已连接" to "已连上主机（$hostLabel），重要事项主动致电"
       connectionState == "connecting" ->
-        "语音秘书来电待命 · 连接中" to "正在连接主机来电通道（$hostLabel）…"
+        "栗子来电待命 · 连接中" to "正在连接主机来电通道（$hostLabel）…"
       connectionState == "reconnecting" ->
-        "语音秘书来电待命 · 重连中" to "连接已断开，正在自动切换候选地址重连…"
+        "栗子来电待命 · 重连中" to "连接已断开，正在自动切换候选地址重连…"
       connectionState == "error" ->
-        "语音秘书来电待命 · 异常" to "后台来电保活受限，请检查电池不优化与通知权限"
+        "栗子来电待命 · 异常" to "后台来电保活受限，请检查电池不优化与通知权限"
       else ->
-        "语音秘书来电待命 · 未连接" to "等待连接主机来电通道…"
+        "栗子来电待命 · 未连接" to "等待连接主机来电通道…"
     }
     val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       Notification.Builder(this, CHANNEL_ID)
@@ -632,7 +632,7 @@ class VoiceCallSignalingService : Service() {
       if (eventType == "incoming-call") {
         val call = obj.optJSONObject("call") ?: return
         val callId = call.optString("callId")
-        val callerName = call.optString("callerDisplayName", "Orca 秘书总机")
+        val callerName = call.optString("callerDisplayName", "栗子")
         val headline = call.optString("headline", "有重要事项需要你拍板")
         val greeting = call.optString("greeting", "")
         val ringTimeoutMs = call.optLong("ringTimeoutMs", 25_000L)

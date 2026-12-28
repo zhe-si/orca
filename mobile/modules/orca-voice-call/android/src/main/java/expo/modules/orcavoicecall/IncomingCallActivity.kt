@@ -72,7 +72,7 @@ class IncomingCallActivity : Activity() {
     configureLockScreenWindow()
 
     callId = intent.getStringExtra(EXTRA_CALL_ID) ?: ""
-    val callerName = intent.getStringExtra(EXTRA_CALLER_NAME) ?: "Orca 秘书总机"
+    val callerName = intent.getStringExtra(EXTRA_CALLER_NAME) ?: "栗子"
     val headline = intent.getStringExtra(EXTRA_HEADLINE) ?: "有重要事项需要你拍板"
 
     VoiceCallEventHub.register(callEventListener)
@@ -91,7 +91,7 @@ class IncomingCallActivity : Activity() {
     }
 
     val badgeView = TextView(this).apply {
-      text = "ORCA VOICE SECRETARY"
+      text = "栗子 · 实时语音来电"
       setTextColor(Color.parseColor("#22C55E"))
       textSize = 12f
       typeface = Typeface.DEFAULT_BOLD

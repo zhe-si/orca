@@ -35,7 +35,7 @@ describe('mobile-butler-voice-signaling helpers', () => {
   it('parses native incoming call payloads including targetJson, greeting, and answered flag', () => {
     const parsed = parseNativeIncomingCall({
       callId: 'ring_native_1',
-      callerName: 'Orca 秘书总机',
+      callerName: '栗子',
       headline: '发布确认',
       greeting: '老板，构建全绿了。',
       ringTimeoutMs: 25_000,

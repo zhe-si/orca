@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { BUTLER_APP_DISPLAY_NAME } from '#shared/app-lifecycle/identity/butler-display-name'
 import type {
   ButlerVoiceCompanionCard,
   ButlerVoiceConnectedDevice,
@@ -79,7 +80,7 @@ export function buildNotificationAgendaItem(
   }
 }
 
-export const SWITCHBOARD_CALLER_NAME = 'Orca 秘书总机'
+export const SWITCHBOARD_CALLER_NAME = BUTLER_APP_DISPLAY_NAME
 
 const HIGH_PRIORITY_PATTERNS = [
   /needs\s*you/i,
