@@ -26,6 +26,9 @@
     <package android:name="com.iqoo.secure" />
     <package android:name="com.vivo.permissionmanager" />
     <package android:name="com.vivo.abe" />
+    <intent>
+      <action android:name="com.vivo.abe.highpower.search.powermanageractivity" />
+    </intent>
   </queries>
 
   <application>

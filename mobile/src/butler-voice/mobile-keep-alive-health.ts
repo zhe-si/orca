@@ -233,6 +233,7 @@ export function shouldScheduleBatteryWhitelistRecheck(
 export type ForegroundKeepAliveRefreshController = {
   markBatteryWhitelistRequested: () => void
   handleAppActive: () => KeepAliveHealthSummary | null
+  handleAppBackground: () => void
   dispose: () => void
 }
 
@@ -304,6 +305,9 @@ export function createForegroundKeepAliveRefreshController(options: {
         }, delayMs)
       }
       return current
+    },
+    handleAppBackground: (): void => {
+      clearPendingTimer()
     },
     dispose: (): void => {
       disposed = true

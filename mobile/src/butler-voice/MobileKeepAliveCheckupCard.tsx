@@ -174,6 +174,8 @@ export function MobileKeepAliveCheckupCard({
       if (nextState === 'active') {
         controller.handleAppActive()
         void startMobileSignalingKeepAlive()
+      } else {
+        controller.handleAppBackground()
       }
     })
     return () => {

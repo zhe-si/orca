@@ -116,6 +116,18 @@ class VoiceCallSignalingService : Service() {
       return true
     }
 
+    internal fun shouldReconnectOnValidatedEdge(
+      wasValidated: Boolean,
+      isValidated: Boolean,
+      connectionState: String,
+      hasCandidates: Boolean
+    ): Boolean {
+      if (!isValidated || wasValidated || !hasCandidates) {
+        return false
+      }
+      return connectionState == "reconnecting" || connectionState == "error"
+    }
+
     fun start(
       context: Context,
       primaryUrl: String,
@@ -234,6 +246,15 @@ class VoiceCallSignalingService : Service() {
   private var reconnectRunnable: Runnable? = null
   private var networkCallbackRegistered = false
   private var activeNetwork: Network? = null
+  private var activeNetworkValidated = false
+
+  private fun isNetworkCurrentlyValidated(network: Network): Boolean {
+    return runCatching {
+      val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+      cm?.getNetworkCapabilities(network)
+        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    }.getOrDefault(false)
+  }
 
   private val networkCallback = object : ConnectivityManager.NetworkCallback() {
     override fun onAvailable(network: Network) {
@@ -244,6 +265,8 @@ class VoiceCallSignalingService : Service() {
         val previous = activeNetwork
         activeNetwork = network
         if (previous == null) {
+          // Initialize from current capability so registering on an already-validated network never causes a false edge storm.
+          activeNetworkValidated = isNetworkCurrentlyValidated(network)
           // Initial registration or network recovery after onLost: reset backoff & retry primary URL immediately if not connected/connecting.
           if (
             shouldReconnectImmediately(
@@ -259,7 +282,8 @@ class VoiceCallSignalingService : Service() {
           return@post
         }
         if (previous != network) {
-          // Real network switch (Wi-Fi <-> 5G / WireGuard): reconnect immediately even if old TCP looks connected.
+          // Real network switch (Wi-Fi <-> 5G / WireGuard): reset validated edge state and reconnect immediately.
+          activeNetworkValidated = isNetworkCurrentlyValidated(network)
           Log.i(TAG, "Default network switched; reconnecting signaling immediately")
           if (candidateUrls.isNotEmpty()) {
             resetBackoffAndReconnectNow()
@@ -279,18 +303,24 @@ class VoiceCallSignalingService : Service() {
     }
 
     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-      if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-        return
-      }
+      val isValidated =
+        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
       mainHandler.post {
         if (stopped || !signalingActive || activeNetwork != network) {
           return@post
         }
-        if (
-          (connectionState == "reconnecting" || connectionState == "error") &&
-          candidateUrls.isNotEmpty()
-        ) {
-          Log.i(TAG, "Network validated while $connectionState; reconnecting signaling immediately")
+        val shouldReconnect = shouldReconnectOnValidatedEdge(
+          wasValidated = activeNetworkValidated,
+          isValidated = isValidated,
+          connectionState = connectionState,
+          hasCandidates = candidateUrls.isNotEmpty()
+        )
+        activeNetworkValidated = isValidated
+        if (shouldReconnect) {
+          Log.i(
+            TAG,
+            "Network transitioned to validated while $connectionState; reconnecting signaling immediately"
+          )
           resetBackoffAndReconnectNow()
         }
       }
@@ -303,6 +333,7 @@ class VoiceCallSignalingService : Service() {
         }
         if (activeNetwork == network) {
           activeNetwork = null
+          activeNetworkValidated = false
           Log.i(TAG, "Active network lost; closing dead signaling socket")
           disconnectSocket()
           publishState("reconnecting", activeUrl, "network_lost")
@@ -326,6 +357,8 @@ class VoiceCallSignalingService : Service() {
         isSignalingRunning = false
         foregroundPromoted = false
         isInCall = false
+        activeNetwork = null
+        activeNetworkValidated = false
         disconnectSocket()
         mainHandler.removeCallbacksAndMessages(null)
         publishState("idle", "", "")
@@ -334,8 +367,12 @@ class VoiceCallSignalingService : Service() {
         return START_NOT_STICKY
       }
       ACTION_RECONNECT_NOW -> {
-        if (!signalingActive || stopped || candidateUrls.isEmpty()) {
-          return if (signalingActive) START_REDELIVER_INTENT else START_NOT_STICKY
+        if (!signalingActive) {
+          stopSelf(startId)
+          return START_NOT_STICKY
+        }
+        if (stopped || candidateUrls.isEmpty()) {
+          return START_REDELIVER_INTENT
         }
         if (
           shouldReconnectImmediately(
@@ -426,6 +463,7 @@ class VoiceCallSignalingService : Service() {
     foregroundPromoted = false
     isInCall = false
     activeNetwork = null
+    activeNetworkValidated = false
     unregisterNetworkMonitor()
     disconnectSocket()
     mainHandler.removeCallbacksAndMessages(null)

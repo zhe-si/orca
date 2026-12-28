@@ -268,8 +268,10 @@ describe('createForegroundKeepAliveRefreshController one-shot 550ms recheck & cl
       vi.advanceTimersByTime(BATTERY_WHITELIST_RECHECK_DELAY_MS + 100)
       expect(refreshStatus).toHaveBeenCalledTimes(1)
 
-      // After tapping battery whitelist button, MIUI async propagation finishes within 550ms.
+      // After tapping battery whitelist button (which transitions AppState to background),
+      // returning active schedules one 550ms follow-up as MIUI finishes async propagation.
       controller.markBatteryWhitelistRequested()
+      controller.handleAppBackground()
       controller.handleAppActive()
       // Back-to-back active event before 550ms must NOT schedule a second duplicate timer.
       controller.handleAppActive()
@@ -284,6 +286,43 @@ describe('createForegroundKeepAliveRefreshController one-shot 550ms recheck & cl
       // No further polling after the single follow-up recheck.
       vi.advanceTimersByTime(5_000)
       expect(refreshStatus).toHaveBeenCalledTimes(4)
+
+      controller.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels the pending 550ms delayed recheck immediately when backgrounded again', () => {
+    vi.useFakeTimers()
+    try {
+      const refreshStatus = vi.fn(() =>
+        evaluateKeepAliveHealth({
+          ignoringBatteryOptimizations: false,
+          notificationsEnabled: true,
+          fullScreenIntentAllowed: true,
+          sdkInt: 35,
+          oemBrandFamily: 'HYPEROS_MIUI'
+        })
+      )
+      const reconnectSignaling = vi.fn()
+      const controller = createForegroundKeepAliveRefreshController({
+        refreshStatus,
+        reconnectSignaling
+      })
+
+      controller.markBatteryWhitelistRequested()
+      controller.handleAppBackground()
+      controller.handleAppActive()
+      expect(refreshStatus).toHaveBeenCalledTimes(1)
+      expect(reconnectSignaling).toHaveBeenCalledTimes(1)
+
+      // User backgrounds the app again before 550ms elapses: timer must be cleared immediately.
+      vi.advanceTimersByTime(200)
+      controller.handleAppBackground()
+      vi.advanceTimersByTime(BATTERY_WHITELIST_RECHECK_DELAY_MS * 2)
+      expect(refreshStatus).toHaveBeenCalledTimes(1)
+      expect(reconnectSignaling).toHaveBeenCalledTimes(1)
 
       controller.dispose()
     } finally {
