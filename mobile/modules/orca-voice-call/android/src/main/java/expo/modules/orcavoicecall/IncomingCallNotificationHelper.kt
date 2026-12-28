@@ -201,19 +201,19 @@ object IncomingCallNotificationHelper {
       .setImportant(spec.personImportant)
       .build()
 
-    val activityOptionsBundle = buildBackgroundStartOptionsBundle()
+    val creatorOptionsBundle = buildPendingIntentCreatorOptionsBundle()
     val fullScreenIntent = IncomingCallActivity.createIntent(
       appCtx,
       spec.callId,
       spec.callerName,
       spec.headline
     )
-    val fullScreenPending = PendingIntent.getActivity(
+    val fullScreenPending = createActivityPendingIntentSafely(
       appCtx,
       FULL_SCREEN_REQUEST_CODE,
       fullScreenIntent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      activityOptionsBundle
+      creatorOptionsBundle
     )
 
     val answerIntent = IncomingCallActivity.createAnswerIntent(
@@ -222,12 +222,12 @@ object IncomingCallNotificationHelper {
       spec.callerName,
       spec.headline
     )
-    val answerPending = PendingIntent.getActivity(
+    val answerPending = createActivityPendingIntentSafely(
       appCtx,
       ANSWER_REQUEST_CODE,
       answerIntent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      activityOptionsBundle
+      creatorOptionsBundle
     )
 
     val declineIntent = CallNotificationActionReceiver.createDeclineIntent(appCtx, spec.callId)
@@ -310,7 +310,7 @@ object IncomingCallNotificationHelper {
 
   /**
    * Secondary lock-screen guarantee alongside CallStyle FSI + PHONE_CALL FGS:
-   * attempts a BAL-aware direct startActivity(IncomingCallActivity) when the screen is off or
+   * attempts a direct startActivity(IncomingCallActivity) when the screen is off or
    * the app is backgrounded. Always wrapped in runCatching so OEM BAL refusals never crash.
    */
   fun tryLaunchIncomingCallActivityDirectly(
@@ -329,12 +329,7 @@ object IncomingCallNotificationHelper {
       addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
     }
     return runCatching {
-      val options = buildBackgroundStartOptionsBundle()
-      if (options != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-        appCtx.startActivity(intent, options)
-      } else {
-        appCtx.startActivity(intent)
-      }
+      appCtx.startActivity(intent)
       true
     }.getOrElse { err ->
       Log.w(TAG, "Direct IncomingCallActivity launch deferred to FSI: ${err.message}")
@@ -342,55 +337,114 @@ object IncomingCallNotificationHelper {
     }
   }
 
-  internal enum class BackgroundStartModeStrategy {
-    NONE,
-    API_34_SENDER_ALLOWED,
-    API_35_SENDER_AND_CREATOR_ALLOWED,
-    API_36_SENDER_AND_CREATOR_ALLOW_ALWAYS
+  internal data class PendingIntentCreatorBalPolicy(
+    val shouldAttachCreatorOptions: Boolean,
+    val setCreatorMode: Boolean,
+    val setSenderMode: Boolean,
+    val creatorStartMode: Int?
+  )
+
+  /**
+   * Resolves PendingIntent creator-side BAL options policy by Android API level:
+   * - API <= 34: do not attach BAL ActivityOptions (sender-side mode is invalid on creator PendingIntent).
+   * - API >= 35 (Android 15/16): set ONLY creator-side MODE_BACKGROUND_ACTIVITY_START_ALLOWED;
+   *   NEVER set pendingIntentBackgroundActivityStartMode (throws IllegalArgumentException on API 35/36).
+   */
+  internal fun resolvePendingIntentCreatorBalPolicy(sdkInt: Int): PendingIntentCreatorBalPolicy {
+    if (sdkInt < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+      return PendingIntentCreatorBalPolicy(
+        shouldAttachCreatorOptions = false,
+        setCreatorMode = false,
+        setSenderMode = false,
+        creatorStartMode = null
+      )
+    }
+    @Suppress("DEPRECATION")
+    return PendingIntentCreatorBalPolicy(
+      shouldAttachCreatorOptions = true,
+      setCreatorMode = true,
+      setSenderMode = false,
+      creatorStartMode = ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+    )
   }
 
-  internal fun resolveBackgroundStartModeStrategy(sdkInt: Int): BackgroundStartModeStrategy = when {
-    sdkInt >= 36 -> BackgroundStartModeStrategy.API_36_SENDER_AND_CREATOR_ALLOW_ALWAYS
-    sdkInt >= 35 -> BackgroundStartModeStrategy.API_35_SENDER_AND_CREATOR_ALLOWED
-    sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> BackgroundStartModeStrategy.API_34_SENDER_ALLOWED
-    else -> BackgroundStartModeStrategy.NONE
-  }
-
-  fun buildBackgroundStartOptionsBundle(): Bundle? {
-    val strategy = resolveBackgroundStartModeStrategy(Build.VERSION.SDK_INT)
-    if (strategy == BackgroundStartModeStrategy.NONE) {
+  internal fun <B> applyPendingIntentCreatorBalMode(
+    sdkInt: Int,
+    setCreatorMode: (Int) -> B
+  ): B? {
+    val policy = resolvePendingIntentCreatorBalPolicy(sdkInt)
+    if (
+      !policy.shouldAttachCreatorOptions ||
+      !policy.setCreatorMode ||
+      policy.setSenderMode ||
+      policy.creatorStartMode == null
+    ) {
       return null
     }
+    return setCreatorMode(policy.creatorStartMode)
+  }
+
+  /**
+   * Builds creator-only ActivityOptions for PendingIntent.getActivity(..., options) on API 35+.
+   * Never calls setPendingIntentBackgroundActivityStartMode (sender-only API).
+   */
+  fun buildPendingIntentCreatorOptionsBundle(): Bundle? {
     return runCatching {
-      val options = ActivityOptions.makeBasic()
-      when (strategy) {
-        BackgroundStartModeStrategy.API_36_SENDER_AND_CREATOR_ALLOW_ALWAYS -> {
-          options.setPendingIntentBackgroundActivityStartMode(
-            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
-          )
-          options.setPendingIntentCreatorBackgroundActivityStartMode(
-            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
-          )
-        }
-        BackgroundStartModeStrategy.API_35_SENDER_AND_CREATOR_ALLOWED -> {
-          @Suppress("DEPRECATION")
-          options.setPendingIntentBackgroundActivityStartMode(
-            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-          )
-          @Suppress("DEPRECATION")
-          options.setPendingIntentCreatorBackgroundActivityStartMode(
-            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-          )
-        }
-        BackgroundStartModeStrategy.API_34_SENDER_ALLOWED -> {
-          @Suppress("DEPRECATION")
-          options.setPendingIntentBackgroundActivityStartMode(
-            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-          )
-        }
-        BackgroundStartModeStrategy.NONE -> return null
+      applyPendingIntentCreatorBalMode(Build.VERSION.SDK_INT) { mode ->
+        ActivityOptions.makeBasic()
+          .setPendingIntentCreatorBackgroundActivityStartMode(mode)
+          .toBundle()
       }
-      options.toBundle()
     }.getOrNull()
+  }
+
+  /**
+   * Defense-in-depth PendingIntent creation fallback used in production by
+   * createActivityPendingIntentSafely and exercised directly by JVM unit tests.
+   */
+  internal fun <O : Any, T> createPendingIntentWithFallback(
+    creatorOptions: O?,
+    createWithOptions: (O) -> T,
+    createWithoutOptions: () -> T,
+    onOptionsFailure: ((Throwable) -> Unit)? = null
+  ): T {
+    if (creatorOptions != null) {
+      val attempt = runCatching { createWithOptions(creatorOptions) }
+      if (attempt.isSuccess) {
+        return attempt.getOrThrow()
+      }
+      attempt.exceptionOrNull()?.let { onOptionsFailure?.invoke(it) }
+    }
+    return createWithoutOptions()
+  }
+
+  /**
+   * Creates an Activity PendingIntent with optional API 35+ creator BAL options, automatically
+   * falling back to options-less PendingIntent.getActivity on IllegalArgumentException or ROM error
+   * so CallStyle incoming call notification 41002 and fullScreenIntent never fail silently.
+   */
+  fun createActivityPendingIntentSafely(
+    context: Context,
+    requestCode: Int,
+    intent: Intent,
+    flags: Int,
+    creatorOptions: Bundle? = buildPendingIntentCreatorOptionsBundle()
+  ): PendingIntent {
+    val appCtx = context.applicationContext
+    return createPendingIntentWithFallback(
+      creatorOptions = creatorOptions,
+      createWithOptions = { options ->
+        PendingIntent.getActivity(appCtx, requestCode, intent, flags, options)
+      },
+      createWithoutOptions = {
+        PendingIntent.getActivity(appCtx, requestCode, intent, flags)
+      },
+      onOptionsFailure = { err ->
+        Log.w(
+          TAG,
+          "PendingIntent.getActivity with creator options failed (req=$requestCode); falling back without options: ${err.message}"
+        )
+      }
+    )
   }
 }

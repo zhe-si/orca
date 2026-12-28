@@ -1,10 +1,12 @@
 package expo.modules.orcavoicecall
 
+import android.app.ActivityOptions
 import android.app.AppOpsManager
 import android.content.pm.ServiceInfo
 import androidx.core.app.NotificationCompat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -120,23 +122,92 @@ class IncomingCallLockScreenTest {
   }
 
   @Test
-  fun backgroundStartStrategyCoversApi34Api35CreatorAndApi36AllowAlways() {
-    assertEquals(
-      IncomingCallNotificationHelper.BackgroundStartModeStrategy.NONE,
-      IncomingCallNotificationHelper.resolveBackgroundStartModeStrategy(33)
+  fun pendingIntentCreatorBalPolicyNeverSetsSenderModeAndOnlyAttachesOnApi35Plus() {
+    for (sdk in listOf(26, 29, 33, 34)) {
+      val policy = IncomingCallNotificationHelper.resolvePendingIntentCreatorBalPolicy(sdk)
+      assertFalse("API $sdk must not attach creator BAL options", policy.shouldAttachCreatorOptions)
+      assertFalse("API $sdk must not set creator mode", policy.setCreatorMode)
+      assertFalse("API $sdk must NEVER set sender pendingIntentBackgroundActivityStartMode", policy.setSenderMode)
+      assertNull("API $sdk creatorStartMode must be null", policy.creatorStartMode)
+      var creatorSetterCalled = false
+      val applied = IncomingCallNotificationHelper.applyPendingIntentCreatorBalMode(sdk) {
+        creatorSetterCalled = true
+        it
+      }
+      assertNull("API $sdk must return null options", applied)
+      assertFalse("API $sdk must not invoke creator setter", creatorSetterCalled)
+    }
+
+    for (sdk in listOf(35, 36, 37)) {
+      val policy = IncomingCallNotificationHelper.resolvePendingIntentCreatorBalPolicy(sdk)
+      assertTrue("API $sdk must attach creator BAL options", policy.shouldAttachCreatorOptions)
+      assertTrue("API $sdk must set creator mode", policy.setCreatorMode)
+      assertFalse("API $sdk must NEVER set sender pendingIntentBackgroundActivityStartMode", policy.setSenderMode)
+      @Suppress("DEPRECATION")
+      assertEquals(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED, policy.creatorStartMode)
+      var receivedMode: Int? = null
+      val applied = IncomingCallNotificationHelper.applyPendingIntentCreatorBalMode(sdk) { mode ->
+        receivedMode = mode
+        "creator-only-bundle:$mode"
+      }
+      @Suppress("DEPRECATION")
+      assertEquals(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED, receivedMode)
+      @Suppress("DEPRECATION")
+      assertEquals("creator-only-bundle:${ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED}", applied)
+    }
+  }
+
+  @Test
+  fun createPendingIntentWithFallbackRecoversFromIllegalArgumentException() {
+    var optionsCalls = 0
+    var fallbackCalls = 0
+    var loggedError: Throwable? = null
+
+    // 1. Options path throws Android 15/16 IllegalArgumentException -> automatically falls back to options-less PendingIntent.
+    val recovered = IncomingCallNotificationHelper.createPendingIntentWithFallback(
+      creatorOptions = "creator-options-bundle",
+      createWithOptions = {
+        optionsCalls++
+        throw IllegalArgumentException(
+          "pendingIntentBackgroundActivityStartMode must not be set when creating a PendingIntent"
+        )
+      },
+      createWithoutOptions = {
+        fallbackCalls++
+        "valid-fallback-pending-intent"
+      },
+      onOptionsFailure = { err -> loggedError = err }
     )
-    assertEquals(
-      IncomingCallNotificationHelper.BackgroundStartModeStrategy.API_34_SENDER_ALLOWED,
-      IncomingCallNotificationHelper.resolveBackgroundStartModeStrategy(34)
+    assertEquals("valid-fallback-pending-intent", recovered)
+    assertEquals(1, optionsCalls)
+    assertEquals(1, fallbackCalls)
+    assertTrue(loggedError is IllegalArgumentException)
+
+    // 2. Options path succeeds -> does not call fallback.
+    var fallbackNotCalled = 0
+    val direct = IncomingCallNotificationHelper.createPendingIntentWithFallback(
+      creatorOptions = "creator-options-bundle",
+      createWithOptions = { "options-pending-intent" },
+      createWithoutOptions = {
+        fallbackNotCalled++
+        "unused-fallback"
+      }
     )
-    assertEquals(
-      IncomingCallNotificationHelper.BackgroundStartModeStrategy.API_35_SENDER_AND_CREATOR_ALLOWED,
-      IncomingCallNotificationHelper.resolveBackgroundStartModeStrategy(35)
+    assertEquals("options-pending-intent", direct)
+    assertEquals(0, fallbackNotCalled)
+
+    // 3. Null options (API <= 34) -> goes straight to options-less PendingIntent.
+    var optionsNotCalled = 0
+    val noOptions = IncomingCallNotificationHelper.createPendingIntentWithFallback<String, String>(
+      creatorOptions = null,
+      createWithOptions = {
+        optionsNotCalled++
+        "unused-options"
+      },
+      createWithoutOptions = { "api34-pending-intent" }
     )
-    assertEquals(
-      IncomingCallNotificationHelper.BackgroundStartModeStrategy.API_36_SENDER_AND_CREATOR_ALLOW_ALWAYS,
-      IncomingCallNotificationHelper.resolveBackgroundStartModeStrategy(36)
-    )
+    assertEquals("api34-pending-intent", noOptions)
+    assertEquals(0, optionsNotCalled)
   }
 
   @Test
