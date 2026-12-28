@@ -125,6 +125,11 @@ class OrcaVoiceCallModule : Module() {
       true
     }
 
+    Function("reconnectSignalingNow") {
+      val ctx = appContext.reactContext?.applicationContext ?: return@Function false
+      VoiceCallSignalingService.reconnectNow(ctx)
+    }
+
     Function("setCallAudioActive") { active: Boolean ->
       val pair = ensureControllers() ?: return@Function false
       pair.first.setCallAudioActive(active)
@@ -152,6 +157,30 @@ class OrcaVoiceCallModule : Module() {
     Function("getOemPermissionStatus") {
       val ctx = appContext.reactContext?.applicationContext ?: return@Function emptyMap<String, Any>()
       OemPermissionNavigator.getStatus(ctx)
+    }
+
+    Function("requestIgnoreBatteryOptimizations") {
+      val ctx = appContext.reactContext?.applicationContext ?: return@Function false
+      OemPermissionNavigator.requestIgnoreBatteryOptimizations(ctx)
+    }
+
+    Function("openNotificationSettings") {
+      val ctx = appContext.reactContext?.applicationContext ?: return@Function false
+      OemPermissionNavigator.openNotificationSettings(ctx)
+    }
+
+    Function("openFullScreenIntentSettings") {
+      val ctx = appContext.reactContext?.applicationContext ?: return@Function false
+      OemPermissionNavigator.openFullScreenIntentSettings(ctx)
+    }
+
+    Function("openOemBackgroundSettings") { step: String? ->
+      val ctx = appContext.reactContext?.applicationContext ?: return@Function mapOf(
+        "launched" to false,
+        "direct" to false,
+        "copiedKeyword" to ""
+      )
+      OemPermissionNavigator.openOemBackgroundSettings(ctx, step ?: "primary")
     }
 
     Function("openOemPermissionSetting") { key: String ->

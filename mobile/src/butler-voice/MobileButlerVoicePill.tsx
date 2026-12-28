@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Pressable, Text, View } from 'react-native'
+import { Platform, Pressable, Text, View } from 'react-native'
+import { usePathname, useRouter } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   ChevronDown,
@@ -35,6 +36,7 @@ import type { MobileButlerVoiceSnapshot } from './mobile-butler-voice-store'
 import { MobileButlerVoiceBanners } from './MobileButlerVoiceBanners'
 import { MobileButlerVoiceDrawer } from './MobileButlerVoiceDrawer'
 import { MobileOemPermissionGuide } from './MobileOemPermissionGuide'
+import { evaluateKeepAliveHealth, shouldShowKeepAliveEntryBanner } from './mobile-keep-alive-health'
 
 function MobileActiveVoiceCallCard({
   voice,
@@ -194,6 +196,8 @@ export function MobileButlerVoicePill(): React.JSX.Element | null {
   const voice = useMobileButlerVoiceSnapshot()
   const colors = useMobileColors()
   const styles = useThemedStyles(stylesSheet)
+  const router = useRouter()
+  const pathname = usePathname()
   const rpcContext = useOptionalRpcClientContext()
   const [hostVersion, setHostVersion] = useState(0)
 
@@ -218,13 +222,29 @@ export function MobileButlerVoicePill(): React.JSX.Element | null {
   }, [rpcClient, rpcHostId])
 
   const hasCall = voice.phase !== 'idle'
+  const keepAliveHealth =
+    Platform.OS === 'android' ? evaluateKeepAliveHealth(voice.keepAliveStatus) : null
+  const showKeepAliveBanner =
+    !hasCall &&
+    voice.incomingCall === null &&
+    voice.pendingHandoff === null &&
+    voice.missedCallCard === null &&
+    !voice.oemGuideOpen &&
+    pathname !== '/voice-settings' &&
+    shouldShowKeepAliveEntryBanner({
+      isAndroid: Platform.OS === 'android',
+      signalingEnabled: voice.signalingState !== 'idle',
+      health: keepAliveHealth,
+      dismissed: voice.keepAliveBannerDismissed
+    })
   const showAnything =
     hasCall ||
     voice.incomingCall !== null ||
     voice.missedCallCard !== null ||
     voice.pendingHandoff !== null ||
     voice.handsFree.active ||
-    voice.oemGuideOpen
+    voice.oemGuideOpen ||
+    showKeepAliveBanner
 
   if (!showAnything) {
     return null
@@ -247,7 +267,13 @@ export function MobileButlerVoicePill(): React.JSX.Element | null {
 
   return (
     <View pointerEvents="box-none" style={[styles.anchor, { top: insets.top + spacing.sm }]}>
-      <MobileButlerVoiceBanners voice={voice} rpcClient={rpcClient} hasCall={hasCall} />
+      <MobileButlerVoiceBanners
+        voice={voice}
+        rpcClient={rpcClient}
+        hasCall={hasCall}
+        keepAlivePromptHealth={showKeepAliveBanner ? keepAliveHealth : null}
+        onOpenKeepAliveSettings={() => router.push('/voice-settings')}
+      />
 
       {voice.phase === 'error' ? (
         <View style={[styles.pill, styles.errorPill]}>

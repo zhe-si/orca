@@ -25,6 +25,7 @@ import {
 } from './mobile-butler-voice-store'
 import type { MobileRpcClientLike } from './mobile-butler-voice-ws-handlers'
 import { ensureAndroidVoiceCallPermissions } from './mobile-voice-permissions'
+import type { OemPermissionStatus } from '../../modules/orca-voice-call/src'
 
 export {
   extractSignalingHostLabel,
@@ -74,6 +75,19 @@ export function syncInitialNativeSignalingState(): void {
     return
   }
   applyNativeSignalingStatePayload(nativeSnapshot)
+}
+
+export function refreshMobileKeepAliveStatus(): OemPermissionStatus | null {
+  if (!OrcaVoiceCall) {
+    return null
+  }
+  const next = OrcaVoiceCall.getOemPermissionStatus()
+  emitMobileVoiceSnapshot({ keepAliveStatus: next })
+  return next
+}
+
+export function dismissMobileKeepAliveBanner(): void {
+  emitMobileVoiceSnapshot({ keepAliveBannerDismissed: true })
 }
 
 async function resolvePairedHostEndpoint(hostId?: string | null): Promise<string | null> {

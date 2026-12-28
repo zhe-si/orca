@@ -29,8 +29,10 @@ import {
 import {
   applyNativeSignalingStatePayload,
   cancelMobileSignalingRetry,
+  dismissMobileKeepAliveBanner,
   parseNativeIncomingCall,
   refreshMobileHostSignalingStatus,
+  refreshMobileKeepAliveStatus,
   syncInitialNativeSignalingState,
   syncMobileSignalingKeepAlive,
   triggerMobileTestIncomingCall
@@ -45,7 +47,7 @@ import {
 } from './mobile-butler-voice-store'
 import type { MobileRpcClientLike } from './mobile-butler-voice-ws-handlers'
 
-export { useMobileButlerVoiceSnapshot }
+export { dismissMobileKeepAliveBanner, refreshMobileKeepAliveStatus, useMobileButlerVoiceSnapshot }
 
 let activeMobileCall: ActiveMobileCall | null = null
 let boundRpcClient: MobileRpcClientLike | null = null
@@ -194,6 +196,7 @@ export function attachMobileButlerVoiceRpc(
   boundRpcClient = rpcClient
   boundHostId = hostId ?? null
   bindNativeCallListeners()
+  refreshMobileKeepAliveStatus()
   void syncMobileSignalingKeepAlive(rpcClient, boundHostId, { resetRetries: true })
   consumeNativePendingIncomingCall(rpcClient)
 
@@ -211,12 +214,14 @@ export function attachMobileButlerVoiceRpc(
     }
   })
 
-  // Refresh credentials only when returning to foreground; NEVER stop native signaling on background!
+  // Refresh credentials & keep-alive checks when returning to foreground; NEVER stop native signaling on background!
   const appStateSub =
     typeof AppState?.addEventListener === 'function'
       ? AppState.addEventListener('change', (nextState) => {
           if (nextState === 'active') {
+            refreshMobileKeepAliveStatus()
             syncInitialNativeSignalingState()
+            OrcaVoiceCall?.reconnectSignalingNow?.()
             consumeNativePendingIncomingCall(rpcClient)
             void syncMobileSignalingKeepAlive(rpcClient, boundHostId)
           }

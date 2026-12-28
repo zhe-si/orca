@@ -1,5 +1,12 @@
 import { Pressable, Text, View } from 'react-native'
-import { Headphones, PhoneIncoming, PhoneOff } from 'lucide-react-native'
+import {
+  ChevronRight,
+  Headphones,
+  PhoneIncoming,
+  PhoneOff,
+  ShieldAlert,
+  X
+} from 'lucide-react-native'
 import { useMobileTranslation } from '../i18n/use-mobile-translation'
 import { radii, spacing, type } from '../theme/mobile-theme'
 import { themedStyleSheet, useThemedStyles } from '../theme/themed-styles'
@@ -8,22 +15,28 @@ import {
   answerMobileIncomingCall,
   claimMobileButlerVoiceHandoff,
   declineMobileIncomingCall,
+  dismissMobileKeepAliveBanner,
   dismissMobileMissedCallCard,
   startMobileButlerVoiceCall,
   stopTimedHandsFreeStandby
 } from './mobile-butler-voice-controller'
 import type { MobileButlerVoiceSnapshot } from './mobile-butler-voice-store'
 import type { MobileRpcClientLike } from './mobile-butler-voice-ws-handlers'
+import type { KeepAliveHealthSummary } from './mobile-keep-alive-health'
 
-/** Pre-call & auxiliary floating banners: Switchboard incoming call, desktop handoff, missed call, timed standby. */
+/** Pre-call & auxiliary floating banners: Switchboard incoming call, desktop handoff, missed call, timed standby, keep-alive prompt. */
 export function MobileButlerVoiceBanners({
   voice,
   rpcClient,
-  hasCall
+  hasCall,
+  keepAlivePromptHealth,
+  onOpenKeepAliveSettings
 }: {
   voice: MobileButlerVoiceSnapshot
   rpcClient: MobileRpcClientLike | null
   hasCall: boolean
+  keepAlivePromptHealth: KeepAliveHealthSummary | null
+  onOpenKeepAliveSettings: () => void
 }): React.JSX.Element {
   const t = useMobileTranslation()
   const colors = useMobileColors()
@@ -149,6 +162,42 @@ export function MobileButlerVoiceBanners({
           </View>
         </View>
       ) : null}
+
+      {keepAlivePromptHealth ? (
+        <View style={[styles.bannerCard, styles.keepAliveBannerCard]}>
+          <View style={styles.row}>
+            <Pressable
+              accessibilityRole="button"
+              style={styles.keepAliveBannerBody}
+              onPress={onOpenKeepAliveSettings}
+            >
+              <ShieldAlert size={14} color={colors.agentQuestionText} />
+              <Text style={styles.keepAliveBannerText} numberOfLines={1}>
+                {t(
+                  'butlerVoice.keepAlive.entryBannerText',
+                  'Background call keep-alive needs setup ({{passed}}/{{total}}) — tap to fix in 20s',
+                  {
+                    passed: keepAlivePromptHealth.passedCount,
+                    total: keepAlivePromptHealth.totalCount
+                  }
+                )}
+              </Text>
+              <ChevronRight size={14} color={colors.agentQuestionText} />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t(
+                'butlerVoice.keepAlive.entryBannerDismiss',
+                'Dismiss keep-alive reminder'
+              )}
+              style={styles.dismissBtn}
+              onPress={dismissMobileKeepAliveBanner}
+            >
+              <X size={13} color={colors.textSecondary} />
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
     </>
   )
 }
@@ -219,5 +268,28 @@ const stylesSheet = themedStyleSheet((colors) => ({
   chipSecondaryText: {
     ...type.badge,
     color: colors.textPrimary
+  },
+  keepAliveBannerCard: {
+    borderColor: colors.agentQuestion,
+    backgroundColor: colors.bgPanel
+  },
+  keepAliveBannerBody: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs
+  },
+  keepAliveBannerText: {
+    flex: 1,
+    ...type.badge,
+    fontWeight: '600',
+    color: colors.agentQuestionText
+  },
+  dismissBtn: {
+    width: 24,
+    height: 24,
+    alignItems: 'center',
+    justifyContent: 'center'
   }
 }))

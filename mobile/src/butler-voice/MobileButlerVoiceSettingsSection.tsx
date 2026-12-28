@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
-import { AppState, Text, View } from 'react-native'
+import { AppState, Platform, Text, View } from 'react-native'
 import { errorMessage } from '../../../src/shared/errors/error-message'
-import { OrcaVoiceCall, type OemPermissionStatus } from '../../modules/orca-voice-call/src'
 import { ListRow } from '../components/list/ListGroup'
 import { useMobileTranslation } from '../i18n/use-mobile-translation'
 import { SettingsSection } from '../settings/settings-screen-frame'
@@ -17,73 +16,25 @@ import {
   useMobileButlerVoiceSnapshot
 } from './mobile-butler-voice-controller'
 import { extractSignalingHostLabel } from './mobile-butler-voice-signaling'
-import { MobileOemPermissionGuide } from './MobileOemPermissionGuide'
-
-function MobileKeepAliveChecklistCard({
-  oemStatus
-}: {
-  oemStatus: OemPermissionStatus | null
-}): React.JSX.Element {
-  const t = useMobileTranslation()
-  const styles = useThemedStyles(stylesSheet)
-
-  return (
-    <View style={styles.checklistWrap}>
-      <View style={styles.checklistCard}>
-        <Text style={styles.checklistTitle}>
-          {t(
-            'butlerVoice.mobile.keepAliveChecklistTitle',
-            'OnePlus ColorOS / Huawei HarmonyOS Background Keep-Alive'
-          )}
-        </Text>
-        <Text style={styles.checklistLine}>
-          {t(
-            'butlerVoice.mobile.keepAliveChecklistOnePlus',
-            '• OnePlus ColorOS: set Battery to Unrestricted ({{batteryState}}) AND pull down to Lock the Orca Butler card in Recent Apps so ColorOS never freezes background sockets after 5s.',
-            {
-              batteryState: oemStatus?.batteryUnrestricted
-                ? t('butlerVoice.mobile.checkDone', 'OK')
-                : t('butlerVoice.mobile.checkNeeded', 'Action needed')
-            }
-          )}
-        </Text>
-        <Text style={styles.checklistLine}>
-          {t(
-            'butlerVoice.mobile.keepAliveChecklistHuawei',
-            '• Huawei HarmonyOS: disable auto-manage in App Launch (enable Auto-launch + Background), allow Battery Unrestricted, and enable Lock-screen / Background pop-ups.'
-          )}
-        </Text>
-      </View>
-    </View>
-  )
-}
+import { MobileKeepAliveCheckupCard } from './MobileKeepAliveCheckupCard'
 
 /**
  * Always-reachable mobile voice secretary controls mounted in Voice Settings:
  * live keep-alive signaling status capsule, one-tap test incoming call, timed hands-free standby,
- * and OnePlus ColorOS / Huawei HarmonyOS background keep-alive checklist & 4-item permission guide.
+ * and the Android background keep-alive checkup & single-OEM guided setup card.
  */
 export function MobileButlerVoiceSettingsSection(): React.JSX.Element {
   const t = useMobileTranslation()
   const colors = useMobileColors()
   const styles = useThemedStyles(stylesSheet)
   const voice = useMobileButlerVoiceSnapshot()
-  const [guideOpen, setGuideOpen] = useState(false)
   const [testingCall, setTestingCall] = useState(false)
   const [signalingNotice, setSignalingNotice] = useState<string | null>(null)
-  const [oemStatus, setOemStatus] = useState<OemPermissionStatus | null>(null)
 
   useEffect(() => {
-    const refreshOem = (): void => {
-      if (OrcaVoiceCall) {
-        setOemStatus(OrcaVoiceCall.getOemPermissionStatus())
-      }
-    }
     void refreshHostSignalingStatus()
-    refreshOem()
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        refreshOem()
         void refreshHostSignalingStatus()
       }
     })
@@ -264,23 +215,11 @@ export function MobileButlerVoiceSettingsSection(): React.JSX.Element {
           title={t('butlerVoice.mobile.signalingRow', 'Reconnect incoming call channel')}
           onPress={handleEnableSignaling}
         />
-        <ListRow
-          key="oem-guide"
-          title={t('butlerVoice.mobile.oemGuideRow', 'OnePlus / Huawei call permission guide')}
-          value={
-            guideOpen
-              ? t('butlerVoice.mobile.hideGuide', 'Hide')
-              : t('butlerVoice.mobile.openGuide', 'Open')
-          }
-          onPress={() => setGuideOpen((prev) => !prev)}
-        />
       </SettingsSection>
 
-      <MobileKeepAliveChecklistCard oemStatus={oemStatus} />
-
-      {guideOpen ? (
-        <View style={styles.guideWrap}>
-          <MobileOemPermissionGuide visible onClose={() => setGuideOpen(false)} />
+      {Platform.OS === 'android' ? (
+        <View style={styles.checkupWrap}>
+          <MobileKeepAliveCheckupCard />
         </View>
       ) : null}
     </>
@@ -307,28 +246,7 @@ const stylesSheet = themedStyleSheet((colors) => ({
     ...type.badge,
     color: colors.textPrimary
   },
-  checklistWrap: {
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.sm
-  },
-  checklistCard: {
-    borderRadius: radii.surface,
-    backgroundColor: colors.bgPanel,
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
-    padding: spacing.sm,
-    gap: spacing.xs
-  },
-  checklistTitle: {
-    ...type.meta,
-    fontWeight: '600',
-    color: colors.textPrimary
-  },
-  checklistLine: {
-    ...type.meta,
-    color: colors.textSecondary
-  },
-  guideWrap: {
+  checkupWrap: {
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.md
   }

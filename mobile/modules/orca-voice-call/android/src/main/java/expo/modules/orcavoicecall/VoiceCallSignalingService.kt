@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -47,11 +48,15 @@ class VoiceCallSignalingService : Service() {
     private const val ACTION_START = "expo.modules.orcavoicecall.ACTION_START_SIGNALING"
     private const val ACTION_STOP = "expo.modules.orcavoicecall.ACTION_STOP_SIGNALING"
     private const val ACTION_SET_IN_CALL = "expo.modules.orcavoicecall.ACTION_SET_IN_CALL"
+    private const val ACTION_RECONNECT_NOW = "expo.modules.orcavoicecall.ACTION_RECONNECT_NOW"
     private const val EXTRA_PRIMARY_URL = "primary_url"
     private const val EXTRA_FALLBACK_URL = "fallback_url"
     private const val EXTRA_FALLBACK_URLS = "fallback_urls"
     private const val EXTRA_AUTH_HEADER = "auth_header"
     private const val EXTRA_IN_CALL = "in_call"
+
+    @Volatile
+    private var isSignalingRunning = false
 
     @Volatile
     var currentStateSnapshot: Map<String, Any> = mapOf(
@@ -62,6 +67,54 @@ class VoiceCallSignalingService : Service() {
       "connectedAtMs" to 0L
     )
       private set
+
+    internal data class ReconnectSchedule(
+      val nextFailedInSweep: Int,
+      val nextBackoffStep: Int,
+      val delayMs: Long
+    )
+
+    internal fun computeReconnectSchedule(
+      failedInSweep: Int,
+      candidateCount: Int,
+      backoffStep: Int
+    ): ReconnectSchedule {
+      val nextFailed = failedInSweep + 1
+      val safeCandidates = if (candidateCount > 0) candidateCount else 1
+      return if (nextFailed < safeCandidates) {
+        ReconnectSchedule(
+          nextFailedInSweep = nextFailed,
+          nextBackoffStep = backoffStep,
+          delayMs = 300L
+        )
+      } else {
+        val stepDelay = min(30_000L, 1_500L shl min(backoffStep, 4))
+        ReconnectSchedule(
+          nextFailedInSweep = 0,
+          nextBackoffStep = backoffStep + 1,
+          delayMs = stepDelay
+        )
+      }
+    }
+
+    internal fun shouldReconnectImmediately(
+      signalingActive: Boolean,
+      stopped: Boolean,
+      hasCandidates: Boolean,
+      connectionState: String,
+      hasActiveSocket: Boolean
+    ): Boolean {
+      if (!signalingActive || stopped || !hasCandidates) {
+        return false
+      }
+      if (connectionState == "connected" && hasActiveSocket) {
+        return false
+      }
+      if (connectionState == "connecting" && hasActiveSocket) {
+        return false
+      }
+      return true
+    }
 
     fun start(
       context: Context,
@@ -112,7 +165,24 @@ class VoiceCallSignalingService : Service() {
       }
     }
 
+    fun reconnectNow(context: Context): Boolean {
+      if (!isSignalingRunning) {
+        return false
+      }
+      val intent = Intent(context, VoiceCallSignalingService::class.java).apply {
+        action = ACTION_RECONNECT_NOW
+      }
+      return try {
+        context.startService(intent)
+        true
+      } catch (e: Exception) {
+        Log.w(TAG, "reconnectNow skipped: ${e.message}")
+        false
+      }
+    }
+
     fun stop(context: Context) {
+      isSignalingRunning = false
       val intent = Intent(context, VoiceCallSignalingService::class.java).apply {
         action = ACTION_STOP
       }
@@ -174,35 +244,54 @@ class VoiceCallSignalingService : Service() {
         val previous = activeNetwork
         activeNetwork = network
         if (previous == null) {
-          // Initial registration callback for the already-active network: do not interrupt an in-flight dial.
+          // Initial registration or network recovery after onLost: reset backoff & retry primary URL immediately if not connected/connecting.
           if (
-            candidateUrls.isNotEmpty() &&
-            connectionState != "connected" &&
-            connectionState != "connecting"
+            shouldReconnectImmediately(
+              signalingActive = signalingActive,
+              stopped = stopped,
+              hasCandidates = candidateUrls.isNotEmpty(),
+              connectionState = connectionState,
+              hasActiveSocket = activeSocket != null
+            )
           ) {
-            backoffStep = 0
-            failedInSweep = 0
-            connectSignaling()
+            resetBackoffAndReconnectNow()
           }
           return@post
         }
         if (previous != network) {
           // Real network switch (Wi-Fi <-> 5G / WireGuard): reconnect immediately even if old TCP looks connected.
           Log.i(TAG, "Default network switched; reconnecting signaling immediately")
-          backoffStep = 0
-          failedInSweep = 0
-          currentUrlIndex = 0
           if (candidateUrls.isNotEmpty()) {
-            connectSignaling()
+            resetBackoffAndReconnectNow()
           }
         } else if (
-          candidateUrls.isNotEmpty() &&
-          connectionState != "connected" &&
-          connectionState != "connecting"
+          shouldReconnectImmediately(
+            signalingActive = signalingActive,
+            stopped = stopped,
+            hasCandidates = candidateUrls.isNotEmpty(),
+            connectionState = connectionState,
+            hasActiveSocket = activeSocket != null
+          )
         ) {
-          backoffStep = 0
-          failedInSweep = 0
-          connectSignaling()
+          resetBackoffAndReconnectNow()
+        }
+      }
+    }
+
+    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+      if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+        return
+      }
+      mainHandler.post {
+        if (stopped || !signalingActive || activeNetwork != network) {
+          return@post
+        }
+        if (
+          (connectionState == "reconnecting" || connectionState == "error") &&
+          candidateUrls.isNotEmpty()
+        ) {
+          Log.i(TAG, "Network validated while $connectionState; reconnecting signaling immediately")
+          resetBackoffAndReconnectNow()
         }
       }
     }
@@ -234,13 +323,33 @@ class VoiceCallSignalingService : Service() {
       ACTION_STOP -> {
         stopped = true
         signalingActive = false
+        isSignalingRunning = false
         foregroundPromoted = false
         isInCall = false
         disconnectSocket()
+        mainHandler.removeCallbacksAndMessages(null)
         publishState("idle", "", "")
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
         return START_NOT_STICKY
+      }
+      ACTION_RECONNECT_NOW -> {
+        if (!signalingActive || stopped || candidateUrls.isEmpty()) {
+          return if (signalingActive) START_REDELIVER_INTENT else START_NOT_STICKY
+        }
+        if (
+          shouldReconnectImmediately(
+            signalingActive = signalingActive,
+            stopped = stopped,
+            hasCandidates = candidateUrls.isNotEmpty(),
+            connectionState = connectionState,
+            hasActiveSocket = activeSocket != null
+          )
+        ) {
+          Log.i(TAG, "Foreground/settings return requested immediate signaling reconnect")
+          resetBackoffAndReconnectNow()
+        }
+        return START_REDELIVER_INTENT
       }
       ACTION_SET_IN_CALL -> {
         val nextInCall = intent.getBooleanExtra(EXTRA_IN_CALL, false)
@@ -270,6 +379,7 @@ class VoiceCallSignalingService : Service() {
         if (nextUrls.isEmpty()) {
           // Empty restart without credentials: exit cleanly instead of leaving a permanent error notification.
           signalingActive = false
+          isSignalingRunning = false
           foregroundPromoted = false
           disconnectSocket()
           publishState("idle", "", "")
@@ -279,6 +389,7 @@ class VoiceCallSignalingService : Service() {
         }
 
         signalingActive = true
+        isSignalingRunning = true
         val configUnchanged = nextUrls == candidateUrls && incomingAuth == authHeader
         candidateUrls = nextUrls
         authHeader = incomingAuth
@@ -286,20 +397,23 @@ class VoiceCallSignalingService : Service() {
         if (!promoteForeground(inCall = isInCall, publishErrorOnFailure = !foregroundPromoted)) {
           if (!foregroundPromoted) {
             signalingActive = false
+            isSignalingRunning = false
             stopSelf()
             return START_NOT_STICKY
           }
           // Already promoted as foreground service: keep running and refresh notification.
           refreshNotification()
         }
-        if (configUnchanged && connectionState == "connected" && activeSocket != null) {
-          publishState("connected", activeUrl, "")
-          return START_REDELIVER_INTENT
+        if (configUnchanged && activeSocket != null) {
+          if (connectionState == "connected") {
+            publishState("connected", activeUrl, "")
+            return START_REDELIVER_INTENT
+          }
+          if (connectionState == "connecting") {
+            return START_REDELIVER_INTENT
+          }
         }
-        currentUrlIndex = 0
-        failedInSweep = 0
-        backoffStep = 0
-        connectSignaling()
+        resetBackoffAndReconnectNow()
         return START_REDELIVER_INTENT
       }
     }
@@ -308,11 +422,13 @@ class VoiceCallSignalingService : Service() {
   override fun onDestroy() {
     stopped = true
     signalingActive = false
+    isSignalingRunning = false
     foregroundPromoted = false
     isInCall = false
     activeNetwork = null
     unregisterNetworkMonitor()
     disconnectSocket()
+    mainHandler.removeCallbacksAndMessages(null)
     try {
       client.dispatcher.executorService.shutdown()
       client.connectionPool.evictAll()
@@ -320,6 +436,15 @@ class VoiceCallSignalingService : Service() {
     }
     publishState("idle", "", "")
     super.onDestroy()
+  }
+
+  private fun resetBackoffAndReconnectNow() {
+    reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+    reconnectRunnable = null
+    currentUrlIndex = 0
+    failedInSweep = 0
+    backoffStep = 0
+    connectSignaling()
   }
 
   private fun collectCandidateUrls(intent: Intent?): List<String> {
@@ -605,19 +730,17 @@ class VoiceCallSignalingService : Service() {
     if (stopped || candidateUrls.isEmpty()) {
       return
     }
-    failedInSweep += 1
     if (candidateUrls.size > 1) {
       currentUrlIndex = (currentUrlIndex + 1) % candidateUrls.size
     }
-    val delayMs = if (failedInSweep < candidateUrls.size) {
-      // Rapidly try all remaining candidate addresses in the current sweep before backing off.
-      300L
-    } else {
-      failedInSweep = 0
-      val stepDelay = min(30_000L, 1_500L shl min(backoffStep, 4))
-      backoffStep += 1
-      stepDelay
-    }
+    val schedule = computeReconnectSchedule(
+      failedInSweep = failedInSweep,
+      candidateCount = candidateUrls.size,
+      backoffStep = backoffStep
+    )
+    failedInSweep = schedule.nextFailedInSweep
+    backoffStep = schedule.nextBackoffStep
+    val delayMs = schedule.delayMs
     publishState("reconnecting", candidateUrls[currentUrlIndex % candidateUrls.size], reason)
     reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
     val task = Runnable { connectSignaling() }

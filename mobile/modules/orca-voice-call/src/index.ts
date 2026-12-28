@@ -1,17 +1,37 @@
 import { requireOptionalNativeModule } from 'expo-modules-core'
 
+export type OemBrandFamily = 'COLOROS' | 'HARMONY_MAGIC' | 'HYPEROS_MIUI' | 'ORIGINOS' | 'GENERIC'
+
+export type OemBackgroundStep = 'primary' | 'secondary'
+
+export type OemBackgroundActionResult = {
+  launched: boolean
+  direct: boolean
+  copiedKeyword: string
+}
+
 export type OemPermissionSettingKey =
   | 'battery_unrestricted'
+  | 'notifications'
   | 'autostart_background'
+  | 'autostart_secondary'
   | 'full_screen_intent'
   | 'huawei_background_popup'
 
 export type OemPermissionStatus = {
+  ignoringBatteryOptimizations: boolean
+  notificationsEnabled: boolean
+  fullScreenIntentAllowed: boolean
+  oemBrandFamily: OemBrandFamily
   manufacturer: string
+  model: string
+  sdkInt: number
+  canLaunchDirectOemPrimary: boolean
+  canLaunchDirectOemSecondary: boolean
+  // Legacy compatibility fields populated alongside canonical fields.
   apiLevel: number
   batteryUnrestricted: boolean
   fullScreenIntentGranted: boolean
-  notificationsEnabled: boolean
   isHuawei: boolean
   isOnePlus: boolean
 }
@@ -62,6 +82,7 @@ export type OrcaVoiceCallNativeModule = {
   endCall(callId: string): boolean
   startSignalingService(config: VoiceCallSignalingConfig): boolean
   stopSignalingService(): boolean
+  reconnectSignalingNow?: () => boolean
   getSignalingState?: () => VoiceCallSignalingStateSnapshot
   getPendingIncomingCall?: () => PendingIncomingCallSnapshot | null
   clearPendingIncomingCall?: (callId: string) => boolean
@@ -69,6 +90,10 @@ export type OrcaVoiceCallNativeModule = {
   allowSpeakerphoneOverride(allow: boolean): boolean
   getAudioRouteState(): AudioRouteState
   getOemPermissionStatus(): OemPermissionStatus
+  requestIgnoreBatteryOptimizations?: () => boolean
+  openNotificationSettings?: () => boolean
+  openFullScreenIntentSettings?: () => boolean
+  openOemBackgroundSettings?: (step?: OemBackgroundStep) => OemBackgroundActionResult
   openOemPermissionSetting(key: OemPermissionSettingKey): boolean
   addListener(
     eventName: string,
