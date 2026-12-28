@@ -10776,6 +10776,7 @@
       "fullScreenReady": "Enabled",
       "fullScreenAction": "Enable",
       "fullScreenHint": "Required on Android 14+ so calls can surface directly on the lock screen.",
+      "fullScreenHintColorOs": "Required on Android 14+ for lock-screen calls. If \"Send full-screen notifications\" looks already on, toggle it off and back on once to activate.",
       "oemSectionTitle": "Device background setup · {{brand}}",
       "brandColorOs": "ColorOS (OnePlus / OPPO / realme)",
       "brandHarmony": "HarmonyOS / MagicOS (Huawei / Honor)",

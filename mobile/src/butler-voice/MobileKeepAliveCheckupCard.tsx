@@ -322,10 +322,17 @@ export function MobileKeepAliveCheckupCard({
       {health.requiresFullScreenIntent ? (
         <KeepAliveCheckRow
           title={t('butlerVoice.keepAlive.fullScreenTitle', 'Lock-screen full-screen call')}
-          hint={t(
-            'butlerVoice.keepAlive.fullScreenHint',
-            'Required on Android 14+ so calls can surface directly on the lock screen.'
-          )}
+          hint={
+            health.brandFamily === 'COLOROS'
+              ? t(
+                  'butlerVoice.keepAlive.fullScreenHintColorOs',
+                  'Required on Android 14+ for lock-screen calls. If "Send full-screen notifications" looks already on, toggle it off and back on once to activate.'
+                )
+              : t(
+                  'butlerVoice.keepAlive.fullScreenHint',
+                  'Required on Android 14+ so calls can surface directly on the lock screen.'
+                )
+          }
           passed={health.fullScreenIntentAllowed}
           passedLabel={t('butlerVoice.keepAlive.fullScreenReady', 'Enabled')}
           actionLabel={t('butlerVoice.keepAlive.fullScreenAction', 'Enable')}

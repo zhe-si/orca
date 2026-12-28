@@ -10776,6 +10776,7 @@
       "fullScreenReady": "已开启",
       "fullScreenAction": "去开启",
       "fullScreenHint": "Android 14+ 锁屏直接弹出真电话来电界面必需。",
+      "fullScreenHintColorOs": "Android 14+ 锁屏直接弹出真电话来电界面必需；如系统「发送全屏通知」开关看上去已打开，请先关掉再重新打开一次以激活授权。",
       "oemSectionTitle": "厂商后台放行 · {{brand}}",
       "brandColorOs": "ColorOS（一加 / OPPO / realme）",
       "brandHarmony": "HarmonyOS / MagicOS（华为 / 荣耀）",

@@ -24,6 +24,7 @@ class IncomingCallActivity : Activity() {
     const val EXTRA_CALL_ID = "call_id"
     const val EXTRA_CALLER_NAME = "caller_name"
     const val EXTRA_HEADLINE = "headline"
+    const val EXTRA_AUTO_ANSWER = "auto_answer"
 
     fun createIntent(
       context: Context,
@@ -35,16 +36,31 @@ class IncomingCallActivity : Activity() {
         addFlags(
           Intent.FLAG_ACTIVITY_NEW_TASK or
             Intent.FLAG_ACTIVITY_SINGLE_TOP or
-            Intent.FLAG_ACTIVITY_CLEAR_TOP
+            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+            Intent.FLAG_ACTIVITY_NO_USER_ACTION
         )
         putExtra(EXTRA_CALL_ID, callId)
         putExtra(EXTRA_CALLER_NAME, callerName)
         putExtra(EXTRA_HEADLINE, headline)
       }
     }
+
+    fun createAnswerIntent(
+      context: Context,
+      callId: String,
+      callerName: String,
+      headline: String
+    ): Intent {
+      return createIntent(context, callId, callerName, headline).apply {
+        putExtra(EXTRA_AUTO_ANSWER, true)
+      }
+    }
   }
 
   private var callId: String = ""
+  private var actionHandled = false
+  private var callerView: TextView? = null
+  private var headlineView: TextView? = null
 
   private val callEventListener = object : VoiceCallEventHub.Listener {
     override fun onEvent(name: String, payload: Map<String, Any>) {
@@ -72,16 +88,20 @@ class IncomingCallActivity : Activity() {
     configureLockScreenWindow()
 
     callId = intent.getStringExtra(EXTRA_CALL_ID) ?: ""
-    val callerName = intent.getStringExtra(EXTRA_CALLER_NAME) ?: "栗子"
-    val headline = intent.getStringExtra(EXTRA_HEADLINE) ?: "有重要事项需要你拍板"
+    val callerName = IncomingCallNotificationHelper.normalizeCallerName(intent.getStringExtra(EXTRA_CALLER_NAME))
+    val headline = IncomingCallNotificationHelper.normalizeHeadline(intent.getStringExtra(EXTRA_HEADLINE))
+    val autoAnswer = intent.getBooleanExtra(EXTRA_AUTO_ANSWER, false)
 
-    VoiceCallEventHub.register(callEventListener)
-    // If ring was already canceled/answered before Activity finished starting, close cleanly.
-    val pending = VoiceCallEventHub.pendingIncomingCall
-    if (callId.isNotBlank() && pending != null && pending["callId"] == callId && pending["answered"] == true) {
+    if (!isCallEligible(callId)) {
       finishAndRemoveTask()
       return
     }
+    if (autoAnswer) {
+      performAnswerFlow()
+      return
+    }
+
+    VoiceCallEventHub.register(callEventListener)
 
     val root = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
@@ -98,7 +118,7 @@ class IncomingCallActivity : Activity() {
       gravity = Gravity.CENTER
     }
 
-    val callerView = TextView(this).apply {
+    val createdCallerView = TextView(this).apply {
       text = callerName
       setTextColor(Color.WHITE)
       textSize = 28f
@@ -106,14 +126,16 @@ class IncomingCallActivity : Activity() {
       gravity = Gravity.CENTER
       setPadding(0, 28, 0, 16)
     }
+    callerView = createdCallerView
 
-    val headlineView = TextView(this).apply {
+    val createdHeadlineView = TextView(this).apply {
       text = headline
       setTextColor(Color.parseColor("#CBD5E1"))
       textSize = 16f
       gravity = Gravity.CENTER
       setPadding(0, 0, 0, 96)
     }
+    headlineView = createdHeadlineView
 
     val buttonRow = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
@@ -125,10 +147,7 @@ class IncomingCallActivity : Activity() {
       setBackgroundColor(Color.parseColor("#DC2626"))
       setTextColor(Color.WHITE)
       setPadding(56, 28, 56, 28)
-      setOnClickListener {
-        VoiceCallEventHub.onActivityDecline?.invoke(callId)
-        finishAndRemoveTask()
-      }
+      setOnClickListener { performDeclineFlow() }
     }
 
     val spacer = TextView(this).apply {
@@ -140,13 +159,7 @@ class IncomingCallActivity : Activity() {
       setBackgroundColor(Color.parseColor("#16A34A"))
       setTextColor(Color.WHITE)
       setPadding(56, 28, 56, 28)
-      setOnClickListener {
-        dismissKeyguardIfNeeded()
-        VoiceCallEventHub.markPendingCallAnswered(callId)
-        VoiceCallEventHub.onActivityAnswer?.invoke(callId)
-        launchMainApp()
-        finishAndRemoveTask()
-      }
+      setOnClickListener { performAnswerFlow() }
     }
 
     buttonRow.addView(declineBtn)
@@ -154,10 +167,70 @@ class IncomingCallActivity : Activity() {
     buttonRow.addView(answerBtn)
 
     root.addView(badgeView)
-    root.addView(callerView)
-    root.addView(headlineView)
+    root.addView(createdCallerView)
+    root.addView(createdHeadlineView)
     root.addView(buttonRow)
     setContentView(root)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    val nextCallId = intent.getStringExtra(EXTRA_CALL_ID) ?: ""
+    val nextAutoAnswer = intent.getBooleanExtra(EXTRA_AUTO_ANSWER, false)
+    if (!isCallEligible(nextCallId)) {
+      return
+    }
+    callId = nextCallId
+    actionHandled = false
+    callerView?.text = IncomingCallNotificationHelper.normalizeCallerName(
+      intent.getStringExtra(EXTRA_CALLER_NAME)
+    )
+    headlineView?.text = IncomingCallNotificationHelper.normalizeHeadline(
+      intent.getStringExtra(EXTRA_HEADLINE)
+    )
+    if (nextAutoAnswer) {
+      performAnswerFlow()
+    }
+  }
+
+  private fun isCallEligible(targetCallId: String): Boolean {
+    if (targetCallId.isBlank()) {
+      return false
+    }
+    val pending = VoiceCallEventHub.pendingIncomingCall
+    if (pending != null && pending["callId"] == targetCallId && pending["answered"] == true) {
+      return false
+    }
+    val bridge = TelecomCallBridge.peekSharedInstance()
+    if (bridge != null) {
+      return bridge.isRingingCall(targetCallId)
+    }
+    return pending != null && pending["callId"] == targetCallId
+  }
+
+  private fun performAnswerFlow() {
+    if (actionHandled || callId.isBlank()) {
+      return
+    }
+    actionHandled = true
+    val accepted = TelecomCallBridge.answerFromNotification(applicationContext, callId)
+    if (!accepted) {
+      finishAndRemoveTask()
+      return
+    }
+    dismissKeyguardIfNeeded()
+    launchMainApp()
+    finishAndRemoveTask()
+  }
+
+  private fun performDeclineFlow() {
+    if (actionHandled || callId.isBlank()) {
+      return
+    }
+    actionHandled = true
+    TelecomCallBridge.declineFromNotification(applicationContext, callId)
+    finishAndRemoveTask()
   }
 
   override fun onDestroy() {

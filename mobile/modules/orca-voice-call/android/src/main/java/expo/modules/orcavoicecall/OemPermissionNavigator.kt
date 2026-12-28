@@ -1,6 +1,7 @@
 package expo.modules.orcavoicecall
 
 import android.annotation.SuppressLint
+import android.app.AppOpsManager
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -12,6 +13,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 
@@ -43,6 +45,52 @@ object OemPermissionNavigator {
   private const val VIVO_HIGH_POWER_ACTION = "com.vivo.abe.highpower.search.powermanageractivity"
   private const val VIVO_HIGH_POWER_KEYWORD = "后台耗电管理"
   private const val VIVO_AUTO_START_KEYWORD = "自启动"
+  internal const val OPSTR_USE_FULL_SCREEN_INTENT = "android:use_full_screen_intent"
+
+  /**
+   * Evaluates real lock-screen FullScreenIntent readiness on Android 14+.
+   * On ColorOS 16, NotificationManager.canUseFullScreenIntent() can return true while AppOps
+   * USE_FULL_SCREEN_INTENT is still MODE_DEFAULT (silently rejected by SystemUI); treat
+   * MODE_DEFAULT on ColorOS as false so the checkup prompts the user to toggle it cleanly.
+   */
+  internal fun evaluateFullScreenIntentAllowed(
+    sdkInt: Int,
+    canUseFullScreenIntent: Boolean,
+    appOpMode: Int?,
+    brandFamily: OemBrandFamily
+  ): Boolean {
+    if (sdkInt < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      return true
+    }
+    if (!canUseFullScreenIntent) {
+      return false
+    }
+    if (appOpMode == null) {
+      return true
+    }
+    return when (appOpMode) {
+      AppOpsManager.MODE_ALLOWED -> true
+      AppOpsManager.MODE_IGNORED,
+      AppOpsManager.MODE_ERRORED -> false
+      AppOpsManager.MODE_DEFAULT -> brandFamily != OemBrandFamily.COLOROS
+      else -> false
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun checkFullScreenIntentAppOpMode(context: Context): Int? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      return null
+    }
+    val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return null
+    return runCatching {
+      appOps.unsafeCheckOpNoThrow(
+        OPSTR_USE_FULL_SCREEN_INTENT,
+        Process.myUid(),
+        context.packageName
+      )
+    }.getOrNull()
+  }
 
   fun resolveBrandFamily(manufacturer: String?, brand: String?): OemBrandFamily {
     val combined = "${manufacturer.orEmpty()} ${brand.orEmpty()}".lowercase()
@@ -170,11 +218,22 @@ object OemPermissionNavigator {
 
     val notificationManager =
       appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-    val fullScreenIntentAllowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+    val rawCanUseFsi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
       runCatching { notificationManager?.canUseFullScreenIntent() == true }.getOrDefault(false)
     } else {
       true
     }
+    val fsiAppOpMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && rawCanUseFsi) {
+      checkFullScreenIntentAppOpMode(appCtx)
+    } else {
+      null
+    }
+    val fullScreenIntentAllowed = evaluateFullScreenIntentAllowed(
+      sdkInt = Build.VERSION.SDK_INT,
+      canUseFullScreenIntent = rawCanUseFsi,
+      appOpMode = fsiAppOpMode,
+      brandFamily = family
+    )
 
     val canDirectPrimary = resolveFirstLaunchableSpec(primaryDirectIntentSpecs(family)) { spec ->
       canLaunchSafely(appCtx, buildIntentFromSpec(appCtx, spec))

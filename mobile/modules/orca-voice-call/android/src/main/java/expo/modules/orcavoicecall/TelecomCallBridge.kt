@@ -1,12 +1,8 @@
 package expo.modules.orcavoicecall
 
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.telecom.DisconnectCause
@@ -31,8 +27,6 @@ class TelecomCallBridge(
 ) {
   companion object {
     private const val TAG = "OrcaTelecomBridge"
-    private const val RING_CHANNEL_ID = "orca_voice_incoming_ring_channel"
-    private const val RING_NOTIFICATION_ID = 41002
 
     @Volatile
     private var sharedInstance: TelecomCallBridge? = null
@@ -45,17 +39,44 @@ class TelecomCallBridge(
       }
     }
 
-    /** Routes signaling-service incoming calls cleanly via Telecom + FullScreenIntent (no background startActivity). */
+    /** Validates CallStyle notification button clicks so stale/superseded clicks never disrupt active calls. */
+    internal fun canAcceptCallNotificationAction(
+      activeCallId: String?,
+      answeringCallId: String?,
+      answeredCallId: String?,
+      targetCallId: String?
+    ): Boolean {
+      if (targetCallId.isNullOrBlank()) {
+        return false
+      }
+      return activeCallId == targetCallId &&
+        answeringCallId != targetCallId &&
+        answeredCallId != targetCallId
+    }
+
+    fun isCallStillRinging(callId: String): Boolean {
+      val existing = sharedInstance ?: return false
+      return existing.isRingingCall(callId)
+    }
+
+    /** Routes signaling-service incoming calls via CallStyle PHONE_CALL FGS + WakeLock + Telecom. */
     fun presentFromSignaling(
       context: Context,
       callId: String,
       callerName: String,
       headline: String,
-      ringTimeoutMs: Long
+      ringTimeoutMs: Long,
+      onPromoteRingingForeground: (() -> Boolean)? = null
     ): Boolean {
       val existing = sharedInstance
       if (existing != null) {
-        return existing.presentIncomingCall(callId, callerName, headline, ringTimeoutMs)
+        return existing.presentIncomingCall(
+          callId,
+          callerName,
+          headline,
+          ringTimeoutMs,
+          onPromoteRingingForeground
+        )
       }
       val appCtx = context.applicationContext
       val guard = AudioRouteGuard(
@@ -75,7 +96,64 @@ class TelecomCallBridge(
       ).also { it.start() }
       val created = TelecomCallBridge(appCtx, guard)
       sharedInstance = created
-      return created.presentIncomingCall(callId, callerName, headline, ringTimeoutMs)
+      return created.presentIncomingCall(
+        callId,
+        callerName,
+        headline,
+        ringTimeoutMs,
+        onPromoteRingingForeground
+      )
+    }
+
+    /** Handles Decline taps from the CallStyle notification or IncomingCallActivity with strict callId validation. */
+    fun declineFromNotification(context: Context, callId: String): Boolean {
+      if (callId.isBlank()) {
+        return false
+      }
+      val existing = sharedInstance
+      if (existing != null) {
+        if (!existing.isRingingCall(callId)) {
+          return false
+        }
+        return existing.declineCall(callId)
+      }
+      val pending = VoiceCallEventHub.pendingIncomingCall
+      if (pending == null || pending["callId"] != callId || pending["answered"] == true) {
+        return false
+      }
+      IncomingCallNotificationHelper.releaseShortWakeLock()
+      VoiceCallSignalingService.exitRinging(context, callId)
+      val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      nm?.cancel(IncomingCallNotificationHelper.RING_NOTIFICATION_ID)
+      VoiceCallEventHub.clearPendingIncomingCall(callId)
+      VoiceCallEventHub.emit("onIncomingCallDeclined", mapOf("callId" to callId, "reason" to "declined"))
+      return true
+    }
+
+    /** Handles Answer taps from the CallStyle notification or IncomingCallActivity with strict callId validation. */
+    fun answerFromNotification(context: Context, callId: String): Boolean {
+      if (callId.isBlank()) {
+        return false
+      }
+      val existing = sharedInstance
+      if (existing != null) {
+        if (!existing.isRingingCall(callId)) {
+          return false
+        }
+        return existing.answerCall(callId)
+      }
+      val pending = VoiceCallEventHub.pendingIncomingCall
+      if (pending == null || pending["callId"] != callId || pending["answered"] == true) {
+        return false
+      }
+      VoiceCallEventHub.markPendingCallAnswered(callId)
+      IncomingCallNotificationHelper.releaseShortWakeLock()
+      VoiceCallSignalingService.exitRinging(context, callId)
+      val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      nm?.cancel(IncomingCallNotificationHelper.RING_NOTIFICATION_ID)
+      VoiceCallSignalingService.setInCall(context, true)
+      VoiceCallEventHub.emit("onIncomingCallAnswered", mapOf("callId" to callId))
+      return true
     }
 
     /**
@@ -92,8 +170,10 @@ class TelecomCallBridge(
       if (pending != null && pending["callId"] == callId && pending["answered"] == true) {
         return
       }
+      IncomingCallNotificationHelper.releaseShortWakeLock()
+      VoiceCallSignalingService.exitRinging(context, callId)
       val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-      nm?.cancel(RING_NOTIFICATION_ID)
+      nm?.cancel(IncomingCallNotificationHelper.RING_NOTIFICATION_ID)
       VoiceCallEventHub.clearPendingIncomingCall(callId)
       VoiceCallEventHub.emit(
         "onIncomingCallCanceled",
@@ -122,6 +202,9 @@ class TelecomCallBridge(
   private var canceledCallId: String? = null
 
   @Volatile
+  private var lastDirectLaunchedCallId: String? = null
+
+  @Volatile
   private var activeCallScope: CallControlScope? = null
 
   @Volatile
@@ -136,6 +219,9 @@ class TelecomCallBridge(
 
   fun hasActiveCall(): Boolean =
     activeCallId != null || answeredCallId != null || answeringCallId != null
+
+  fun isRingingCall(callId: String): Boolean =
+    canAcceptCallNotificationAction(activeCallId, answeringCallId, answeredCallId, callId)
 
   fun registerTelecom(): Boolean {
     if (telecomRegistered) {
@@ -155,7 +241,8 @@ class TelecomCallBridge(
     callId: String,
     callerName: String,
     headline: String,
-    ringTimeoutMs: Long
+    ringTimeoutMs: Long,
+    onPromoteRingingForeground: (() -> Boolean)? = null
   ): Boolean {
     if (activeCallId != null) {
       return false
@@ -163,13 +250,50 @@ class TelecomCallBridge(
     activeCallId = callId
     answeringCallId = null
     canceledCallId = null
+    val safeCaller = IncomingCallNotificationHelper.normalizeCallerName(callerName)
+    val safeHeadline = IncomingCallNotificationHelper.normalizeHeadline(headline)
+
+    // 1) Short-lived screen WakeLock (<= 5s) so locked/screen-off devices light up immediately.
+    IncomingCallNotificationHelper.acquireShortWakeLock(context)
+
+    // 2) Official Android 12-16 CallStyle notification promoted on PHONE_CALL FGS (fallback to nm.notify).
+    val promotedAsForeground = onPromoteRingingForeground?.invoke()
+      ?: VoiceCallSignalingService.enterRinging(context, callId, safeCaller, safeHeadline)
+    if (!promotedAsForeground) {
+      val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      nm?.notify(
+        IncomingCallNotificationHelper.RING_NOTIFICATION_ID,
+        IncomingCallNotificationHelper.buildIncomingCallNotification(
+          context,
+          callId,
+          safeCaller,
+          safeHeadline
+        )
+      )
+    }
+
+    // 3) Secondary lock-screen guarantee: one deduplicated BAL-aware direct launch when off-screen/background.
+    val shouldLaunchDirectly = IncomingCallNotificationHelper.shouldAttemptDirectActivityLaunch(
+      isInteractive = IncomingCallNotificationHelper.isScreenInteractive(context),
+      isAppInForeground = IncomingCallNotificationHelper.isAppInForeground(context),
+      alreadyLaunchedSameCallId = lastDirectLaunchedCallId == callId
+    )
+    if (shouldLaunchDirectly) {
+      lastDirectLaunchedCallId = callId
+      IncomingCallNotificationHelper.tryLaunchIncomingCallActivityDirectly(
+        context,
+        callId,
+        safeCaller,
+        safeHeadline
+      )
+    }
+
     registerTelecom()
-    postFullScreenIncomingNotification(callId, callerName, headline)
     armRingTimeout(callId, ringTimeoutMs)
 
     if (telecomRegistered) {
       val attributes = CallAttributesCompat(
-        displayName = callerName,
+        displayName = safeCaller,
         address = Uri.parse("sip:orca-switchboard@local"),
         direction = CallAttributesCompat.DIRECTION_INCOMING,
         callType = CallAttributesCompat.CALL_TYPE_AUDIO_CALL,
@@ -239,6 +363,7 @@ class TelecomCallBridge(
       // Still clean up stale pending call metadata & JS banner if non-answered.
       val pending = VoiceCallEventHub.pendingIncomingCall
       if (pending != null && pending["callId"] == callId && pending["answered"] != true) {
+        VoiceCallSignalingService.exitRinging(context, callId)
         VoiceCallEventHub.clearPendingIncomingCall(callId)
         VoiceCallEventHub.emit(
           "onIncomingCallCanceled",
@@ -248,7 +373,7 @@ class TelecomCallBridge(
       return
     }
     canceledCallId = callId
-    cancelRingNotificationAndTimeout()
+    cancelRingNotificationAndTimeout(callId)
     val control = activeCallScope
     val signal = callTerminatedSignal
     activeCallScope = null
@@ -281,9 +406,12 @@ class TelecomCallBridge(
     if (activeCallId != callId) {
       return false
     }
+    if (answeringCallId == callId || answeredCallId == callId) {
+      return true
+    }
     answeringCallId = callId
     VoiceCallEventHub.markPendingCallAnswered(callId)
-    cancelRingNotificationAndTimeout()
+    cancelRingNotificationAndTimeout(callId)
     val control = activeCallScope
     if (control != null) {
       scope.launch {
@@ -306,7 +434,7 @@ class TelecomCallBridge(
       return false
     }
     canceledCallId = callId
-    cancelRingNotificationAndTimeout()
+    cancelRingNotificationAndTimeout(callId)
     val control = activeCallScope
     val signal = callTerminatedSignal
     activeCallScope = null
@@ -341,7 +469,7 @@ class TelecomCallBridge(
       return false
     }
     canceledCallId = callId
-    cancelRingNotificationAndTimeout()
+    cancelRingNotificationAndTimeout(callId)
     val control = activeCallScope
     val signal = callTerminatedSignal
     activeCallScope = null
@@ -372,7 +500,7 @@ class TelecomCallBridge(
     if (answeringCallId == callId) {
       answeringCallId = null
     }
-    cancelRingNotificationAndTimeout()
+    cancelRingNotificationAndTimeout(callId)
     VoiceCallEventHub.markPendingCallAnswered(callId)
     routeGuard.setCallAudioActive(true)
     VoiceCallSignalingService.setInCall(context, true)
@@ -390,7 +518,7 @@ class TelecomCallBridge(
       answeredCallId = null
     }
     if (activeCallId == null) {
-      cancelRingNotificationAndTimeout()
+      cancelRingNotificationAndTimeout(callId)
       routeGuard.setCallAudioActive(false)
       VoiceCallSignalingService.setInCall(context, false)
     }
@@ -409,59 +537,15 @@ class TelecomCallBridge(
     mainHandler.postDelayed(runnable, timeoutMs.coerceAtLeast(5_000L))
   }
 
-  private fun cancelRingNotificationAndTimeout() {
+  private fun cancelRingNotificationAndTimeout(callId: String? = null) {
     ringTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
     ringTimeoutRunnable = null
+    if (callId == null || lastDirectLaunchedCallId == callId) {
+      lastDirectLaunchedCallId = null
+    }
+    IncomingCallNotificationHelper.releaseShortWakeLock()
+    VoiceCallSignalingService.exitRinging(context, callId)
     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-    nm?.cancel(RING_NOTIFICATION_ID)
-  }
-
-  private fun postFullScreenIncomingNotification(
-    callId: String,
-    callerName: String,
-    headline: String
-  ) {
-    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(RING_CHANNEL_ID) == null) {
-      val channel = NotificationChannel(
-        RING_CHANNEL_ID,
-        "栗子来电",
-        NotificationManager.IMPORTANCE_HIGH
-      ).apply {
-        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-        enableVibration(true)
-      }
-      nm.createNotificationChannel(channel)
-    }
-
-    val fullScreenIntent = IncomingCallActivity.createIntent(context, callId, callerName, headline)
-    val fullScreenPending = PendingIntent.getActivity(
-      context,
-      41002,
-      fullScreenIntent,
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    )
-    val iconId = context.resources.getIdentifier("ic_orca_call_stat", "drawable", context.packageName)
-      .takeIf { it != 0 } ?: android.R.drawable.sym_call_incoming
-
-    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      Notification.Builder(context, RING_CHANNEL_ID)
-    } else {
-      @Suppress("DEPRECATION")
-      Notification.Builder(context)
-    }
-
-    val notification = builder
-      .setSmallIcon(iconId)
-      .setContentTitle(callerName)
-      .setContentText(headline)
-      .setCategory(Notification.CATEGORY_CALL)
-      .setVisibility(Notification.VISIBILITY_PUBLIC)
-      .setOngoing(true)
-      .setAutoCancel(true)
-      .setFullScreenIntent(fullScreenPending, true)
-      .build()
-
-    nm.notify(RING_NOTIFICATION_ID, notification)
+    nm?.cancel(IncomingCallNotificationHelper.RING_NOTIFICATION_ID)
   }
 }

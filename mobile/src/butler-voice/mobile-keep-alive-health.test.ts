@@ -69,6 +69,10 @@ describe('mobile-keep-alive-health OEM mapping & guidance', () => {
     expect(colorOs.guideText).toContain('栗子')
     expect(colorOs.warningHighlight).toBeNull()
     expect(colorOs.secondaryButtonLabel).toBeTruthy()
+    expect(zhLocale.butlerVoice.keepAlive.fullScreenHintColorOs).toContain('先关掉再重新打开')
+    expect(enLocale.butlerVoice.keepAlive.fullScreenHintColorOs).toContain(
+      'toggle it off and back on'
+    )
 
     const harmony = buildOemGuidanceView(
       {

@@ -59,6 +59,12 @@ class VoiceCallSignalingService : Service() {
     private var isSignalingRunning = false
 
     @Volatile
+    private var runningInstance: VoiceCallSignalingService? = null
+
+    @Volatile
+    private var hasRingingForeground = false
+
+    @Volatile
     var currentStateSnapshot: Map<String, Any> = mapOf(
       "state" to "idle",
       "activeUrl" to "",
@@ -126,6 +132,93 @@ class VoiceCallSignalingService : Service() {
         return false
       }
       return connectionState == "reconnecting" || connectionState == "error"
+    }
+
+    /**
+     * Ordered foreground-service type candidates for an active incoming-call CallStyle notification.
+     * On Android 14+, prefers PHONE_CALL | REMOTE_MESSAGING when MANAGE_OWN_CALLS is granted,
+     * degrading cleanly to PHONE_CALL then REMOTE_MESSAGING so OEM restrictions never crash.
+     */
+    internal fun resolveRingingForegroundTypeCandidates(
+      sdkInt: Int,
+      hasManageOwnCalls: Boolean
+    ): List<Int> {
+      if (sdkInt < Build.VERSION_CODES.Q) {
+        return listOf(0)
+      }
+      if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        return if (hasManageOwnCalls) {
+          listOf(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or
+              ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+          )
+        } else {
+          listOf(ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+        }
+      }
+      return if (hasManageOwnCalls) {
+        listOf(ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL, 0)
+      } else {
+        listOf(0)
+      }
+    }
+
+    /** Prevents a late cleanup from an older superseded call from tearing down a newer ring. */
+    internal fun shouldEndRingingForCallId(
+      activeRingingCallId: String?,
+      targetCallId: String?
+    ): Boolean {
+      if (activeRingingCallId == null) {
+        return false
+      }
+      if (targetCallId.isNullOrBlank()) {
+        return true
+      }
+      return activeRingingCallId == targetCallId
+    }
+
+    /**
+     * Promotes the CallStyle incoming-call notification onto the running foreground service
+     * without overwriting START_REDELIVER_INTENT credentials. Runs synchronously on the main thread.
+     */
+    fun enterRinging(
+      context: Context,
+      callId: String,
+      callerName: String,
+      headline: String
+    ): Boolean {
+      val svc = runningInstance ?: return false
+      if (callId.isBlank() || svc.stopped) {
+        return false
+      }
+      if (Looper.myLooper() == Looper.getMainLooper()) {
+        return svc.promoteRingingForeground(callId, callerName, headline)
+      }
+      svc.mainHandler.post {
+        if (!svc.stopped && TelecomCallBridge.isCallStillRinging(callId)) {
+          svc.promoteRingingForeground(callId, callerName, headline)
+        }
+      }
+      return false
+    }
+
+    /**
+     * Restores the standby keep-alive notification (41001) before removing the ringing CallStyle
+     * notification (41002) so the foreground service stays alive across Android 14-16 transitions.
+     */
+    fun exitRinging(context: Context, callId: String?) {
+      val svc = runningInstance
+      if (svc == null) {
+        hasRingingForeground = false
+        return
+      }
+      if (Looper.myLooper() == Looper.getMainLooper()) {
+        svc.endRingingForeground(callId)
+      } else {
+        svc.mainHandler.post { svc.endRingingForeground(callId) }
+      }
     }
 
     fun start(
@@ -234,6 +327,7 @@ class VoiceCallSignalingService : Service() {
   private var signalingActive = false
   private var foregroundPromoted = false
   private var isInCall = false
+  private var ringingCallId: String? = null
   private var currentUrlIndex = 0
   private var failedInSweep = 0
   private var backoffStep = 0
@@ -344,6 +438,7 @@ class VoiceCallSignalingService : Service() {
 
   override fun onCreate() {
     super.onCreate()
+    runningInstance = this
     registerNetworkMonitor()
   }
 
@@ -357,8 +452,12 @@ class VoiceCallSignalingService : Service() {
         isSignalingRunning = false
         foregroundPromoted = false
         isInCall = false
+        ringingCallId = null
+        hasRingingForeground = false
         activeNetwork = null
         activeNetworkValidated = false
+        IncomingCallNotificationHelper.releaseShortWakeLock()
+        cancelRingingNotificationDirect()
         disconnectSocket()
         mainHandler.removeCallbacksAndMessages(null)
         publishState("idle", "", "")
@@ -391,20 +490,35 @@ class VoiceCallSignalingService : Service() {
       ACTION_SET_IN_CALL -> {
         val nextInCall = intent.getBooleanExtra(EXTRA_IN_CALL, false)
         isInCall = nextInCall
+        if (nextInCall) {
+          ringingCallId = null
+          hasRingingForeground = false
+          IncomingCallNotificationHelper.releaseShortWakeLock()
+        } else if (ringingCallId != null) {
+          // Preserve active incoming-call CallStyle foreground notification when clearing a prior call.
+          return if (signalingActive) START_REDELIVER_INTENT else START_NOT_STICKY
+        }
         if (!nextInCall && !signalingActive) {
           foregroundPromoted = false
+          cancelRingingNotificationDirect()
           ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-          stopSelf()
+          stopSelf(startId)
           return START_NOT_STICKY
         }
         if (!promoteForeground(nextInCall, publishErrorOnFailure = false)) {
           if (signalingActive) {
             // Keep existing foreground signaling service & healthy socket untouched; only refresh notification.
             refreshNotification()
+            if (nextInCall) {
+              cancelRingingNotificationDirect()
+            }
             return START_REDELIVER_INTENT
           }
-          stopSelf()
+          stopSelf(startId)
           return START_NOT_STICKY
+        }
+        if (nextInCall) {
+          cancelRingingNotificationDirect()
         }
         return if (signalingActive) START_REDELIVER_INTENT else START_NOT_STICKY
       }
@@ -431,15 +545,17 @@ class VoiceCallSignalingService : Service() {
         candidateUrls = nextUrls
         authHeader = incomingAuth
 
-        if (!promoteForeground(inCall = isInCall, publishErrorOnFailure = !foregroundPromoted)) {
-          if (!foregroundPromoted) {
-            signalingActive = false
-            isSignalingRunning = false
-            stopSelf()
-            return START_NOT_STICKY
+        if (ringingCallId == null) {
+          if (!promoteForeground(inCall = isInCall, publishErrorOnFailure = !foregroundPromoted)) {
+            if (!foregroundPromoted) {
+              signalingActive = false
+              isSignalingRunning = false
+              stopSelf()
+              return START_NOT_STICKY
+            }
+            // Already promoted as foreground service: keep running and refresh notification.
+            refreshNotification()
           }
-          // Already promoted as foreground service: keep running and refresh notification.
-          refreshNotification()
         }
         if (configUnchanged && activeSocket != null) {
           if (connectionState == "connected") {
@@ -462,8 +578,15 @@ class VoiceCallSignalingService : Service() {
     isSignalingRunning = false
     foregroundPromoted = false
     isInCall = false
+    ringingCallId = null
+    hasRingingForeground = false
+    if (runningInstance === this) {
+      runningInstance = null
+    }
     activeNetwork = null
     activeNetworkValidated = false
+    IncomingCallNotificationHelper.releaseShortWakeLock()
+    cancelRingingNotificationDirect()
     unregisterNetworkMonitor()
     disconnectSocket()
     mainHandler.removeCallbacksAndMessages(null)
@@ -654,8 +777,77 @@ class VoiceCallSignalingService : Service() {
       .build()
   }
 
+  private fun cancelRingingNotificationDirect() {
+    runCatching {
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      nm?.cancel(IncomingCallNotificationHelper.RING_NOTIFICATION_ID)
+    }
+  }
+
+  private fun promoteRingingForeground(
+    callId: String,
+    callerName: String,
+    headline: String
+  ): Boolean {
+    if (stopped || callId.isBlank()) {
+      return false
+    }
+    val notification = IncomingCallNotificationHelper.buildIncomingCallNotification(
+      this,
+      callId,
+      callerName,
+      headline
+    )
+    val candidates = resolveRingingForegroundTypeCandidates(
+      sdkInt = Build.VERSION.SDK_INT,
+      hasManageOwnCalls = hasPermission(Manifest.permission.MANAGE_OWN_CALLS)
+    )
+    for (type in candidates) {
+      try {
+        ServiceCompat.startForeground(
+          this,
+          IncomingCallNotificationHelper.RING_NOTIFICATION_ID,
+          notification,
+          type
+        )
+        foregroundPromoted = true
+        ringingCallId = callId
+        hasRingingForeground = true
+        // Hide standby 41001 while 41002 CallStyle is the active foreground notification.
+        runCatching {
+          val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+          nm?.cancel(NOTIFICATION_ID)
+        }
+        Log.i(TAG, "Promoted CallStyle ringing foreground notification (callId=$callId, fgsType=$type)")
+        return true
+      } catch (e: Exception) {
+        Log.w(TAG, "Ringing foreground promotion failed for fgsType=$type: ${e.message}")
+      }
+    }
+    return false
+  }
+
+  private fun endRingingForeground(callId: String?) {
+    if (!shouldEndRingingForCallId(ringingCallId, callId)) {
+      return
+    }
+    ringingCallId = null
+    hasRingingForeground = false
+    IncomingCallNotificationHelper.releaseShortWakeLock()
+    if (signalingActive || isInCall) {
+      // Restore standby/in-call 41001 foreground notification FIRST before canceling 41002.
+      promoteForeground(inCall = isInCall, publishErrorOnFailure = false)
+      cancelRingingNotificationDirect()
+    } else {
+      foregroundPromoted = false
+      ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+      cancelRingingNotificationDirect()
+      stopSelf()
+    }
+  }
+
   private fun refreshNotification() {
-    if (!signalingActive && !isInCall) {
+    if ((!signalingActive && !isInCall) || ringingCallId != null) {
       return
     }
     try {
@@ -812,13 +1004,16 @@ class VoiceCallSignalingService : Service() {
           )
           VoiceCallEventHub.setPendingIncomingCall(payload)
           VoiceCallEventHub.emit("onIncomingCall", payload)
-          // Route through Telecom + CATEGORY_CALL FullScreenIntent (BAL-safe on Android 14-16).
+          // Route through CallStyle PHONE_CALL FGS + WakeLock + BAL-safe direct launch + Telecom.
           TelecomCallBridge.presentFromSignaling(
             applicationContext,
             callId,
             callerName,
             headline,
-            ringTimeoutMs
+            ringTimeoutMs,
+            onPromoteRingingForeground = {
+              promoteRingingForeground(callId, callerName, headline)
+            }
           )
         }
       } else if (eventType == "incoming-call-canceled") {
